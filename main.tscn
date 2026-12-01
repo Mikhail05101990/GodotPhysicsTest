@@ -1,4 +1,4 @@
-[gd_scene load_steps=10 format=3 uid="uid://main_random_scene"]
+[gd_scene load_steps=9 format=3 uid="uid://main_random_scene"]
 
 [ext_resource type="PackedScene" uid="uid://cq8pexh678q6m" path="res://cube.glb" id="cube"]
 [ext_resource type="PackedScene" uid="uid://4crxa7kt6o3l" path="res://mushroom.glb" id="mushroom"]
@@ -25,9 +25,6 @@ tonemap_mode = 2
 [sub_resource type="PlaneMesh" id="PlaneMesh_1"]
 size = Vector2(20, 20)
 
-[sub_resource type="BoxShape3D" id="BoxShape3D_mushroom"]
-size = Vector3(1.2, 1.2, 1.2)
-
 [node name="Main" type="Node3D"]
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="."]
@@ -51,8 +48,3 @@ script = ExtResource("player_script")
 
 [node name="Mushroom" parent="." instance=ExtResource("mushroom")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.5, 0, 0)
-
-[node name="StaticBody3D" type="StaticBody3D" parent="Mushroom"]
-
-[node name="CollisionShape3D" type="CollisionShape3D" parent="Mushroom/StaticBody3D"]
-shape = SubResource("BoxShape3D_mushroom")
