@@ -1,8 +1,8 @@
 using Godot;
 
-// Moves the cube with W/A/S/D. Before moving, it checks the destination for
-// obstacles (e.g. the mushroom) and blocks/slides instead of passing through.
-// The cube stays a plain Node3D so it renders exactly as before.
+// Moves the cube with W/A/S/D, relative to where the camera is looking.
+// Before moving, it checks the destination for obstacles (e.g. the mushroom)
+// and blocks/slides instead of passing through. The cube stays a plain Node3D.
 public partial class PlayerController : Node3D
 {
 	[Export] public float MoveSpeed { get; set; } = 5.0f;
@@ -10,19 +10,34 @@ public partial class PlayerController : Node3D
 	// Collision box used to test the destination (roughly the cube's size).
 	private readonly BoxShape3D _probe = new() { Size = new Vector3(0.8f, 0.8f, 0.8f) };
 
+	private Camera3D? _camera;
+
+	public override void _Ready()
+	{
+		_camera = GetTree().Root.FindChild("Camera3D", true, false) as Camera3D;
+	}
+
 	public override void _PhysicsProcess(double delta)
 	{
+		// Camera-relative ground directions (ignore pitch so W stays horizontal).
+		var camBasis = _camera != null ? _camera.GlobalTransform.Basis : GlobalTransform.Basis;
+		var forward = -camBasis.Z;
+		var right = camBasis.X;
+		forward.Y = 0;
+		right.Y = 0;
+		forward = forward.Normalized();
+		right = right.Normalized();
+
 		var dir = Vector3.Zero;
 		if (Input.IsPhysicalKeyPressed(Key.W))
-			dir += Vector3.Forward;
+			dir += forward;
 		if (Input.IsPhysicalKeyPressed(Key.S))
-			dir += Vector3.Back;
+			dir += -forward;
 		if (Input.IsPhysicalKeyPressed(Key.A))
-			dir += Vector3.Left;
+			dir += -right;
 		if (Input.IsPhysicalKeyPressed(Key.D))
-			dir += Vector3.Right;
+			dir += right;
 
-		dir.Y = 0;
 		if (dir == Vector3.Zero)
 			return;
 
@@ -40,7 +55,6 @@ public partial class PlayerController : Node3D
 				GlobalPosition += step;
 
 			step = new Vector3(0, 0, motion.Z);
-			
 			if (step != Vector3.Zero && !Blocked(GlobalPosition + step))
 				GlobalPosition += step;
 		}
