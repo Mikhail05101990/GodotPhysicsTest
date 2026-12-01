@@ -19,6 +19,13 @@ public partial class PlayerController : Node3D
 		_query.CollideWithBodies = true;
 	}
 
+	private Camera3D? _camera;
+
+	public override void _Ready()
+	{
+		_camera = GetTree().Root.FindChild("Camera3D", true, false) as Camera3D;
+	}
+
 	public override void _PhysicsProcess(double delta)
 	{
 		// Camera-relative ground directions (ignore pitch so W stays horizontal).
