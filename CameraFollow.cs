@@ -30,8 +30,11 @@ public partial class CameraFollow : Camera3D
 			if (Input.MouseMode == Input.MouseModeEnum.Captured)
 			{
 				_yaw -= mouseMotion.Relative.X * MouseSensitivity;
-				_pitch -= mouseMotion.Relative.Y * MouseSensitivity;
-				_pitch = Mathf.Clamp(_pitch, -1.4f, 1.4f);
+				// Inverted Y: mouse up → pitch up (camera looks up, away from ground).
+				_pitch += mouseMotion.Relative.Y * MouseSensitivity;
+				// Clamp so the camera never flips over the top (gimbal lock).
+				// Range: looking slightly up (-0.5) to nearly straight down (1.3).
+				_pitch = Mathf.Clamp(_pitch, -0.5f, 1.3f);
 			}
 		}
 		else if (@event is InputEventKey key && key.Pressed && key.Keycode == Key.Escape)
