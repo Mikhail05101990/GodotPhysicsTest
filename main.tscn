@@ -1,11 +1,12 @@
-[gd_scene load_steps=13 format=3 uid="uid://main_random_scene"]
+[gd_scene load_steps=16 format=3 uid="uid://main_random_scene"]
 
 [ext_resource type="PackedScene" uid="uid://cq8pexh678q6m" path="res://cube.glb" id="cube"]
 [ext_resource type="PackedScene" uid="uid://4crxa7kt6o3l" path="res://mushroom.glb" id="mushroom"]
 [ext_resource type="PackedScene" path="res://male_base.glb" id="male_base"]
 [ext_resource type="Script" path="res://SoftCube.cs" id="cube_script"]
-[ext_resource type="Script" path="res://StaticWorker.cs" id="worker_script"]
+[ext_resource type="Script" path="res://WorkerController.cs" id="worker_script"]
 [ext_resource type="Script" path="res://CameraFollow.cs" id="camera_script"]
+[ext_resource type="Script" path="res://RigidBodyMeshAligner.cs" id="aligner_script"]
 
 [sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_1"]
 sky_top_color = Color(0.38, 0.55, 0.85, 1)
@@ -56,21 +57,31 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.25, 0)
 [node name="CollisionShape3D" type="CollisionShape3D" parent="Ground/GroundCollision"]
 shape = SubResource("BoxShape3D_ground")
 
-[node name="Cube" type="CharacterBody3D" parent="."]
+[node name="Cube" type="RigidBody3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.5, 0.5, 0)
-script = ExtResource("cube_script")
+mass = 2.0
+linear_damp = 0.1
+angular_damp = 5.0
+collision_layer = 3
+collision_mask = 3
+script = ExtResource("aligner_script")
+
+[node name="CubeModel" parent="Cube" instance=ExtResource("cube")]
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="Cube"]
 shape = SubResource("BoxShape3D_cube")
 
 [node name="MushroomBody" type="RigidBody3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.5, 1, 1.5)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.5, -0.25, 1.5)
+collision_layer = 3
+collision_mask = 3
+script = ExtResource("aligner_script")
 
-[node name="Model" parent="." instance=ExtResource("mushroom")]
+[node name="Model" parent="MushroomBody" instance=ExtResource("mushroom")]
 
-[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+[node name="CollisionShape3D" type="CollisionShape3D" parent="MushroomBody"]
 shape = SubResource("BoxShape3D_cube")
 
-[node name="Worker" type="StaticBody3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.5, 0.9, 0)
+[node name="Worker" type="CharacterBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.5, 1.0, 0)
 script = ExtResource("worker_script")

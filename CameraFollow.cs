@@ -1,10 +1,10 @@
 using Godot;
 
-// Follows the cube at a fixed offset, and rotates that offset around the cube
-// on mouse move. The camera always looks at the cube.
+// Follows the worker at a fixed offset, and rotates that offset around the worker
+// on mouse move. The camera always looks at the worker.
 public partial class CameraFollow : Camera3D
 {
-	// Base offset from the cube (before rotation), in world space.
+	// Base offset from the worker (before rotation), in world space.
 	[Export] public Vector3 Offset { get; set; } = new Vector3(0f, 3f, 6f);
 
 	// Mouse look sensitivity (radians per pixel).
@@ -16,8 +16,13 @@ public partial class CameraFollow : Camera3D
 
 	public override void _Ready()
 	{
-		// Resolve the cube from the scene tree (the node named "Cube").
-		_target = GetTree().Root.FindChild("Cube", true, false) as Node3D;
+		// Resolve the worker from the scene tree (the node named "Worker").
+		_target = GetTree().Root.FindChild("Worker", true, false) as Node3D;
+
+		// Capture initial yaw/pitch from the camera's existing transform so
+		// there's no jump on the first frame.
+		_yaw = Rotation.Y;
+		_pitch = Rotation.X;
 
 		Input.MouseMode = Input.MouseModeEnum.Captured;
 	}
@@ -48,7 +53,7 @@ public partial class CameraFollow : Camera3D
 		if (_target == null)
 			return;
 
-		// Rotate the base offset around the cube by yaw (around Y) and pitch.
+		// Rotate the base offset around the worker by yaw (around Y) and pitch.
 		var basis = Basis.FromEuler(new Vector3(_pitch, _yaw, 0f));
 		var rotatedOffset = basis * Offset;
 
