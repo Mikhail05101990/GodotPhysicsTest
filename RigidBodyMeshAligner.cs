@@ -11,9 +11,15 @@ public partial class RigidBodyMeshAligner : RigidBody3D
 		var meshes = new Godot.Collections.Array<MeshInstance3D>();
 		FindMeshes(this, meshes);
 
-		// Find all CollisionShape3D children.
+		// Find all CollisionShape3D children (direct children of RigidBody3D only, not nested under meshes).
 		var collisions = new Godot.Collections.Array<CollisionShape3D>();
-		FindCollisions(this, collisions);
+		foreach (var child in GetChildren())
+		{
+			if (child is CollisionShape3D cs)
+			{
+				collisions.Add(cs);
+			}
+		}
 
 		// Calculate the mesh's bottom in local space (relative to RigidBody3D).
 		// Also capture the mesh AABB for collision fitting.
@@ -45,12 +51,16 @@ public partial class RigidBodyMeshAligner : RigidBody3D
 		GlobalPosition = globalPos;
 
 		// Ensure visual mesh and collision shapes stay at local origin (0,0,0).
+		// Skip if mesh has a ConvexPolygonShape3D collision child (imported collision).
 		foreach (var mesh in meshes)
 		{
-			mesh.Position = Vector3.Zero;
+			if (!HasConvexCollisionChild(mesh))
+			{
+				mesh.Position = Vector3.Zero;
+			}
 		}
 
-		// Resize collision shapes to match mesh AABB.
+		// Resize collision shapes (direct children only) to match mesh AABB.
 		foreach (var col in collisions)
 		{
 			col.Position = Vector3.Zero;
@@ -101,15 +111,19 @@ public partial class RigidBodyMeshAligner : RigidBody3D
 		}
 	}
 
-	private void FindCollisions(Node node, Godot.Collections.Array<CollisionShape3D> collisions)
+	private bool HasConvexCollisionChild(Node node)
 	{
-		if (node is CollisionShape3D cs)
+		if (node is CollisionShape3D cs && cs.Shape is ConvexPolygonShape3D)
 		{
-			collisions.Add(cs);
+			return true;
 		}
 		foreach (var child in node.GetChildren())
 		{
-			FindCollisions(child, collisions);
+			if (HasConvexCollisionChild(child))
+			{
+				return true;
+			}
 		}
+		return false;
 	}
 }
