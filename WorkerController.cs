@@ -145,7 +145,11 @@ public partial class WorkerController : CharacterBody3D
 		if (dir != Vector3.Zero)
 		{
 			Velocity = dir.Normalized() * MoveSpeed;
-			var targetAngle = Mathf.Atan2(dir.X, dir.Z);
+			// Face the camera's forward direction (projected on ground), not movement direction
+			var cameraForward = -camBasis.Z;
+			cameraForward.Y = 0;
+			cameraForward = cameraForward.Normalized();
+			var targetAngle = Mathf.Atan2(cameraForward.X, cameraForward.Z);
 			Rotation = new Vector3(0, Mathf.LerpAngle(Rotation.Y, targetAngle, TurnSpeed * (float)delta), 0);
 		}
 		else
