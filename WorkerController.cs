@@ -25,7 +25,7 @@ public partial class WorkerController : CharacterBody3D
 		CollisionMask = 3;
 
 		// Load and instantiate the male_base.glb model.
-		var scene = GD.Load<PackedScene>("res://male_base.glb");
+		var scene = GD.Load<PackedScene>("res://mannequin-man.glb");
 		if (scene != null)
 		{
 			var inst = scene.Instantiate<Node3D>();
@@ -55,30 +55,73 @@ public partial class WorkerController : CharacterBody3D
 		}
 
 		// Align visual mesh so its bottom sits exactly on y=0 (ground).
-		// Also create collision capsule that fits the mesh.
-		Vector3 meshSize = new Vector3(1, 1.8f, 1); // fallback
+		// Also create accurate collision shape from the mesh.
 		if (_mesh != null && _mesh.Mesh != null)
 		{
 			var aabb = _mesh.Mesh.GetAabb();
-			meshSize = aabb.Size;
 			float bottomOffset = -aabb.Position.Y;
 			_mesh.Position = new Vector3(_mesh.Position.X, bottomOffset, _mesh.Position.Z);
+
+			// Create ConvexPolygonShape3D from the mesh for accurate collision.
+			// This captures the actual human shape (limbs, torso, head).
+			var convexShape = new ConvexPolygonShape3D();
+			var points = new System.Collections.Generic.List<Vector3>();
+
+			// Extract vertices from all surfaces of the mesh.
+			for (int surf = 0; surf < _mesh.Mesh.GetSurfaceCount(); surf++)
+			{
+				var arrays = _mesh.Mesh.SurfaceGetArrays(surf);
+				var verts = (Vector3[])arrays[(int)ArrayMesh.ArrayType.Vertex];
+				if (verts != null)
+				{
+					// Transform vertices to mesh local space.
+					foreach (var v in verts)
+					{
+						points.Add(v);
+					}
+				}
+			}
+
+			if (points.Count > 0)
+			{
+				convexShape.Points = points.ToArray();
+				GD.Print($"[Worker] ConvexPolygonShape3D created with {points.Count} points");
+				GD.Print($"[Worker] bottomOffset = {bottomOffset}");
+
+				var collision = new CollisionShape3D
+				{
+					Shape = convexShape,
+					Position = new Vector3(0, bottomOffset, 0) // align with visual mesh
+				};
+				AddChild(collision);
+			}
+			else
+			{
+				// Fallback: capsule fitted to AABB
+				Vector3 meshSize = aabb.Size;
+				float radius = Mathf.Max(meshSize.X, meshSize.Z) * 0.5f;
+				radius = Mathf.Clamp(radius, 0.25f, 0.5f);
+				float cylinderHeight = Mathf.Max(meshSize.Y - 2.0f * radius, 0.1f);
+				float capsuleCenterY = meshSize.Y * 0.5f + bottomOffset;
+
+				var collision = new CollisionShape3D
+				{
+					Shape = new CapsuleShape3D { Radius = radius, Height = cylinderHeight },
+					Position = new Vector3(0, capsuleCenterY, 0)
+				};
+				AddChild(collision);
+			}
 		}
-
-		// Collision capsule fitted to mesh: height = mesh height, radius = max(width, depth)/2
-		// Capsule total height = cylinder height + 2*radius (hemispheres)
-		// We want total height = meshSize.Y, so cylinder height = meshSize.Y - 2*radius
-		float radius = Mathf.Max(meshSize.X, meshSize.Z) * 0.5f;
-		radius = Mathf.Clamp(radius, 0.25f, 0.5f); // reasonable bounds
-		float cylinderHeight = Mathf.Max(meshSize.Y - 2.0f * radius, 0.1f);
-		float capsuleCenterY = meshSize.Y * 0.5f; // center of capsule at mesh center
-
-		var collision = new CollisionShape3D
+		else
 		{
-			Shape = new CapsuleShape3D { Radius = radius, Height = cylinderHeight },
-			Position = new Vector3(0, capsuleCenterY, 0)
-		};
-		AddChild(collision);
+			// Fallback capsule
+			var collision = new CollisionShape3D
+			{
+				Shape = new CapsuleShape3D { Radius = 0.35f, Height = 1.1f },
+				Position = new Vector3(0, 0.9f, 0)
+			};
+			AddChild(collision);
+		}
 	}
 
 	public override void _PhysicsProcess(double delta)
@@ -118,12 +161,14 @@ public partial class WorkerController : CharacterBody3D
 			var collision = GetSlideCollision(i);
 			if (collision != null)
 			{
+				var collider = collision.GetCollider();
+				GD.Print($"[Worker] Collision with: {collider?.GetType().Name ?? "null"} (is RigidBody3D: {collider is RigidBody3D})");
 				SquishVertices(collision.GetNormal());
 
 				// Push RigidBody3D objects we collide with.
-				var collider = collision.GetCollider();
 				if (collider is RigidBody3D rb)
 				{
+					GD.Print($"[Worker] Pushing RigidBody3D: {rb.Name}, mass={rb.Mass}");
 					var pushDir = -collision.GetNormal();
 					pushDir.Y = 0; // Keep push horizontal
 					if (pushDir != Vector3.Zero)

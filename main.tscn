@@ -2,7 +2,7 @@
 
 [ext_resource type="PackedScene" uid="uid://cq8pexh678q6m" path="res://cube.glb" id="cube"]
 [ext_resource type="PackedScene" uid="uid://4crxa7kt6o3l" path="res://mushroom.glb" id="mushroom"]
-[ext_resource type="PackedScene" path="res://male_base.glb" id="male_base"]
+[ext_resource type="PackedScene" path="res://mannequin-man.glb" id="mannequin_man"]
 [ext_resource type="Script" path="res://SoftCube.cs" id="cube_script"]
 [ext_resource type="Script" path="res://WorkerController.cs" id="worker_script"]
 [ext_resource type="Script" path="res://CameraFollow.cs" id="camera_script"]
@@ -83,5 +83,5 @@ script = ExtResource("aligner_script")
 shape = SubResource("BoxShape3D_cube")
 
 [node name="Worker" type="CharacterBody3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.5, 1.0, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.5, 0, 0)
 script = ExtResource("worker_script")
