@@ -17,13 +17,28 @@ public partial class WorkerController : CharacterBody3D
 	[Export] public float KickRange { get; set; } = 1.5f;
 	[Export] public float KickCooldown { get; set; } = 0.5f;
 	[Export] public float KickDuration { get; set; } = 0.5f;
-	[Export] public float KickThighAngle { get; set; } = 1.6f;   // radians ~92 deg — stronger forward kick
+	[Export] public float KickThighAngle { get; set; } = 1.0f;   // radians ~57 deg — forward kick, not downward
 	[Export] public float KickShinAngle { get; set; } = 0.4f;     // radians ~23 deg — slight knee bend, mostly straight leg
 
 	// Bone names for left leg - set these in the Inspector to match your skeleton
 	[Export] public string LeftThighBoneName { get; set; } = "mixamorig_LeftUpLeg";
 	[Export] public string LeftShinBoneName { get; set; } = "mixamorig_LeftLeg";
 	[Export] public string LeftFootBoneName { get; set; } = "mixamorig_LeftFoot";
+
+	// Bone names for arms - subtle swing while walking
+	[Export] public string RightShoulderBoneName { get; set; } = "mixamorig_RightShoulder";
+	[Export] public string RightArmBoneName { get; set; } = "mixamorig_RightArm";
+	[Export] public string LeftShoulderBoneName { get; set; } = "mixamorig_LeftShoulder";
+	[Export] public string LeftArmBoneName { get; set; } = "mixamorig_LeftArm";
+
+	// Arm swing while walking (radians) — subtle natural movement
+	[Export] public float ArmSwingAngle { get; set; } = 0.3f;   // ~17 degrees
+	[Export] public float ArmSwingSpeed { get; set; } = 6.0f;
+
+	// Base downward rotation so arms hang vertically instead of sticking out horizontally like bird wings
+	[Export] public float RightArmHangDownAngle { get; set; } = -1.57f;  // -90 deg, right arm hangs down
+	[Export] public float LeftArmHangDownAngle { get; set; } = 1.57f;   // +90 deg, left arm hangs down (mirrored)
+	[Export] public Vector3 ArmHangDownAxis { get; set; } = new Vector3(0, 0, -1);  // axis to rotate around to bring arm down
 
 	// Kick rotation axis (in local bone space)
 	[Export] public Vector3 ThighRotationAxis { get; set; } = new Vector3(1, 0, 0);
@@ -37,6 +52,10 @@ public partial class WorkerController : CharacterBody3D
 	private int _leftThighBoneIdx = -1;
 	private int _leftShinBoneIdx = -1;
 	private int _leftFootBoneIdx = -1;
+	private int _rightShoulderIdx = -1;
+	private int _rightArmIdx = -1;
+	private int _leftShoulderIdx = -1;
+	private int _leftArmIdx = -1;
 	private ArrayMesh? _arrayMesh;
 	private Vector3[]? _originalVerts;
 	private Vector3[]? _currentVerts;
@@ -48,6 +67,7 @@ public partial class WorkerController : CharacterBody3D
 	private float _kickCooldownTimer = 0f;
 	private float _kickAnimTimer = 0f;
 	private bool _kickHitRegistered = false;
+	private float _walkTimer = 0f;
 
 	public WorkerController()
 	{
@@ -152,6 +172,53 @@ public partial class WorkerController : CharacterBody3D
 					if (idx >= 0) _leftFootBoneIdx = idx;
 				}
 				GD.Print($"[Worker] Final left leg bone indices: thigh={_leftThighBoneIdx}, shin={_leftShinBoneIdx}, foot={_leftFootBoneIdx}");
+
+				// Arm bone detection
+				var rightShoulderIdx = FindBoneIndexByPattern(allNames, new[] {
+					"mixamorig_rightshoulder", "rightshoulder"
+				}) ?? FindBoneIndexByPosition(allNames, _skeleton, false, "shoulder");
+				_rightShoulderIdx = rightShoulderIdx.HasValue ? rightShoulderIdx.Value : -1;
+				var rightArmIdx = FindBoneIndexByPattern(allNames, new[] {
+					"mixamorig_rightarm", "rightarm"
+				}) ?? FindBoneIndexByPosition(allNames, _skeleton, false, "arm");
+				_rightArmIdx = rightArmIdx.HasValue ? rightArmIdx.Value : -1;
+				var leftShoulderIdx = FindBoneIndexByPattern(allNames, new[] {
+					"mixamorig_leftshoulder", "leftshoulder"
+				}) ?? FindBoneIndexByPosition(allNames, _skeleton, true, "shoulder");
+				_leftShoulderIdx = leftShoulderIdx.HasValue ? leftShoulderIdx.Value : -1;
+				var leftArmIdx = FindBoneIndexByPattern(allNames, new[] {
+					"mixamorig_leftarm", "leftarm"
+				}) ?? FindBoneIndexByPosition(allNames, _skeleton, true, "arm");
+				_leftArmIdx = leftArmIdx.HasValue ? leftArmIdx.Value : -1;
+
+				// Override with Inspector-set bone names if provided
+				if (!string.IsNullOrEmpty(RightShoulderBoneName))
+				{
+					var idx = allNames.IndexOf(RightShoulderBoneName);
+					if (idx >= 0) _rightShoulderIdx = idx;
+				}
+				if (!string.IsNullOrEmpty(RightArmBoneName))
+				{
+					var idx = allNames.IndexOf(RightArmBoneName);
+					if (idx >= 0) _rightArmIdx = idx;
+				}
+				if (!string.IsNullOrEmpty(LeftShoulderBoneName))
+				{
+					var idx = allNames.IndexOf(LeftShoulderBoneName);
+					if (idx >= 0) _leftShoulderIdx = idx;
+				}
+				if (!string.IsNullOrEmpty(LeftArmBoneName))
+				{
+					var idx = allNames.IndexOf(LeftArmBoneName);
+					if (idx >= 0) _leftArmIdx = idx;
+				}
+				GD.Print($"[Worker] Arm bone indices: R shoulder={_rightShoulderIdx}, R arm={_rightArmIdx}, L shoulder={_leftShoulderIdx}, L arm={_leftArmIdx}");
+
+				// Apply hang-down pose to arm bones initially so hands hang from shoulders, not body center
+				var rightHangDown = new Quaternion(ArmHangDownAxis, RightArmHangDownAngle);
+				var leftHangDown = new Quaternion(ArmHangDownAxis, LeftArmHangDownAngle);
+				if (_rightArmIdx >= 0) _skeleton.SetBonePoseRotation(_rightArmIdx, rightHangDown);
+				if (_leftArmIdx >= 0) _skeleton.SetBonePoseRotation(_leftArmIdx, leftHangDown);
 			}
 			else
 			{
@@ -378,6 +445,31 @@ public partial class WorkerController : CharacterBody3D
 			}
 		}
 
+		// Natural arm swing while walking — opposite arms, hanging down, swinging forward/back (orthogonal axis)
+		// Hang-down applied to arm bones (origin at shoulder joint) so hands hang from shoulders, not body center
+		if (_skeleton != null && Velocity != Vector3.Zero && !_isKicking)
+		{
+			_walkTimer += (float)delta;
+			float swing = Mathf.Sin(_walkTimer * ArmSwingSpeed) * ArmSwingAngle;
+
+			var rightHangDown = new Quaternion(ArmHangDownAxis, RightArmHangDownAngle);
+			var leftHangDown = new Quaternion(ArmHangDownAxis, LeftArmHangDownAngle);
+
+			if (_rightArmIdx >= 0)
+				_skeleton.SetBonePoseRotation(_rightArmIdx, rightHangDown * new Quaternion(new Vector3(0, 1, 0), swing));
+			if (_leftArmIdx >= 0)
+				_skeleton.SetBonePoseRotation(_leftArmIdx, leftHangDown * new Quaternion(new Vector3(0, 1, 0), swing));
+		}
+		else if (_skeleton != null && Velocity == Vector3.Zero && !_isKicking)
+		{
+			// Return arms to neutral hanging-down pose when standing still
+			var rightHangDown = new Quaternion(ArmHangDownAxis, RightArmHangDownAngle);
+			var leftHangDown = new Quaternion(ArmHangDownAxis, LeftArmHangDownAngle);
+			if (_rightArmIdx >= 0) _skeleton.SetBonePoseRotation(_rightArmIdx, rightHangDown);
+			if (_leftArmIdx >= 0) _skeleton.SetBonePoseRotation(_leftArmIdx, leftHangDown);
+			_walkTimer = 0f;
+		}
+
 		// Check collisions after moving (squish only when not kicking)
 		for (int i = 0; i < GetSlideCollisionCount(); i++)
 		{
@@ -443,6 +535,8 @@ public partial class WorkerController : CharacterBody3D
 		if (_leftThighBoneIdx >= 0) _skeleton.SetBonePoseRotation(_leftThighBoneIdx, Quaternion.Identity);
 		if (_leftShinBoneIdx >= 0) _skeleton.SetBonePoseRotation(_leftShinBoneIdx, Quaternion.Identity);
 		if (_leftFootBoneIdx >= 0) _skeleton.SetBonePoseRotation(_leftFootBoneIdx, Quaternion.Identity);
+		if (_rightArmIdx >= 0) _skeleton.SetBonePoseRotation(_rightArmIdx, new Quaternion(ArmHangDownAxis, RightArmHangDownAngle));
+		if (_leftArmIdx >= 0) _skeleton.SetBonePoseRotation(_leftArmIdx, new Quaternion(ArmHangDownAxis, LeftArmHangDownAngle));
 	}
 
 	private void UpdateKickBones(float delta)
