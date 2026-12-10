@@ -25,6 +25,19 @@ public partial class WorkerController : CharacterBody3D
 	[Export] public string LeftShinBoneName { get; set; } = "mixamorig_LeftLeg";
 	[Export] public string LeftFootBoneName { get; set; } = "mixamorig_LeftFoot";
 
+	// Bone names for right leg - alternating walk gait
+	[Export] public string RightThighBoneName { get; set; } = "mixamorig_RightUpLeg";
+	[Export] public string RightShinBoneName { get; set; } = "mixamorig_RightLeg";
+	[Export] public string RightFootBoneName { get; set; } = "mixamorig_RightFoot";
+
+	// Walk leg animation — alternating gait, one leg forward at a time
+	[Export] public float WalkLegAngle { get; set; } = 0.5f;    // radians ~29 deg — leg lift when walking
+	[Export] public float WalkLegSpeed { get; set; } = 8.0f;    // leg cycle speed
+
+	// Body lean forward when walking
+	[Export] public float BodyLeanAmount { get; set; } = 0.3f;  // radians ~17 deg forward lean
+	[Export] public float BodyLeanSpeed { get; set; } = 8.0f;   // lean interpolation speed
+
 	// Bone names for arms - subtle swing while walking
 	[Export] public string RightShoulderBoneName { get; set; } = "mixamorig_RightShoulder";
 	[Export] public string RightArmBoneName { get; set; } = "mixamorig_RightArm";
@@ -52,6 +65,9 @@ public partial class WorkerController : CharacterBody3D
 	private int _leftThighBoneIdx = -1;
 	private int _leftShinBoneIdx = -1;
 	private int _leftFootBoneIdx = -1;
+	private int _rightThighBoneIdx = -1;
+	private int _rightShinBoneIdx = -1;
+	private int _rightFootBoneIdx = -1;
 	private int _rightShoulderIdx = -1;
 	private int _rightArmIdx = -1;
 	private int _leftShoulderIdx = -1;
@@ -172,6 +188,44 @@ public partial class WorkerController : CharacterBody3D
 					if (idx >= 0) _leftFootBoneIdx = idx;
 				}
 				GD.Print($"[Worker] Final left leg bone indices: thigh={_leftThighBoneIdx}, shin={_leftShinBoneIdx}, foot={_leftFootBoneIdx}");
+
+				// Right leg bone detection
+				var rightThighIdx = FindBoneIndexByPattern(allNames, new[] {
+					"mixamorig_rightupleg", "rightupleg", "mixamorig_rightthigh", "rightthigh",
+					"mixamorig_right_up_leg", "right_up_leg", "mixamorig_rightup_leg", "rightup_leg",
+					"mixamorig_r_upperleg", "r_upperleg", "mixamorig_rthigh", "rthigh"
+				}) ?? FindBoneIndexByPosition(allNames, _skeleton, false, "thigh");
+				_rightThighBoneIdx = rightThighIdx.HasValue ? rightThighIdx.Value : -1;
+				var rightShinIdx = FindBoneIndexByPattern(allNames, new[] {
+					"mixamorig_rightleg", "rightleg", "mixamorig_rightshin", "rightshin",
+					"mixamorig_right_shin", "right_shin", "mixamorig_right_lower_leg", "right_lower_leg",
+					"mixamorig_r_lowerleg", "r_lowerleg", "mixamorig_rshin", "rshin",
+					"mixamorig_rightcalf", "rightcalf"
+				}) ?? FindBoneIndexByPosition(allNames, _skeleton, false, "shin");
+				_rightShinBoneIdx = rightShinIdx.HasValue ? rightShinIdx.Value : -1;
+				var rightFootIdx = FindBoneIndexByPattern(allNames, new[] {
+					"mixamorig_rightfoot", "rightfoot", "mixamorig_right_foot", "right_foot",
+					"mixamorig_rfoot", "rfoot", "mixamorig_righttoe", "righttoe"
+				}) ?? FindBoneIndexByPosition(allNames, _skeleton, false, "foot");
+				_rightFootBoneIdx = rightFootIdx.HasValue ? rightFootIdx.Value : -1;
+
+				// Override with Inspector-set bone names if provided
+				if (!string.IsNullOrEmpty(RightThighBoneName))
+				{
+					var idx = allNames.IndexOf(RightThighBoneName);
+					if (idx >= 0) _rightThighBoneIdx = idx;
+				}
+				if (!string.IsNullOrEmpty(RightShinBoneName))
+				{
+					var idx = allNames.IndexOf(RightShinBoneName);
+					if (idx >= 0) _rightShinBoneIdx = idx;
+				}
+				if (!string.IsNullOrEmpty(RightFootBoneName))
+				{
+					var idx = allNames.IndexOf(RightFootBoneName);
+					if (idx >= 0) _rightFootBoneIdx = idx;
+				}
+				GD.Print($"[Worker] Right leg bone indices: thigh={_rightThighBoneIdx}, shin={_rightShinBoneIdx}, foot={_rightFootBoneIdx}");
 
 				// Arm bone detection
 				var rightShoulderIdx = FindBoneIndexByPattern(allNames, new[] {
@@ -470,6 +524,31 @@ public partial class WorkerController : CharacterBody3D
 			_walkTimer = 0f;
 		}
 
+		// Walking leg animation — alternating gait, one leg forward at a time, scaled by movement speed
+		if (_skeleton != null && Velocity != Vector3.Zero && !_isKicking)
+		{
+			float legPhase = Mathf.Sin(_walkTimer * WalkLegSpeed) * WalkLegAngle;
+
+			// Left leg forward when sine positive, right leg forward when negative (alternating)
+			if (_leftThighBoneIdx >= 0)
+				_skeleton.SetBonePoseRotation(_leftThighBoneIdx, new Quaternion(ThighRotationAxis, legPhase));
+			if (_leftShinBoneIdx >= 0)
+				_skeleton.SetBonePoseRotation(_leftShinBoneIdx, new Quaternion(ShinRotationAxis, legPhase * 0.5f));
+			if (_rightThighBoneIdx >= 0)
+				_skeleton.SetBonePoseRotation(_rightThighBoneIdx, new Quaternion(ThighRotationAxis, -legPhase));
+			if (_rightShinBoneIdx >= 0)
+				_skeleton.SetBonePoseRotation(_rightShinBoneIdx, new Quaternion(ShinRotationAxis, -legPhase * 0.5f));
+		}
+
+		// Body lean forward when walking — pitch the whole body forward based on movement speed
+		if (_armature != null)
+		{
+			float targetLean = Velocity != Vector3.Zero ? BodyLeanAmount : 0f;
+			float currentLean = _armature.Rotation.X;
+			float newLean = Mathf.LerpAngle(currentLean, targetLean, BodyLeanSpeed * (float)delta);
+			_armature.Rotation = new Vector3(newLean, _armature.Rotation.Y, _armature.Rotation.Z);
+		}
+
 		// Check collisions after moving (squish only when not kicking)
 		for (int i = 0; i < GetSlideCollisionCount(); i++)
 		{
@@ -535,6 +614,9 @@ public partial class WorkerController : CharacterBody3D
 		if (_leftThighBoneIdx >= 0) _skeleton.SetBonePoseRotation(_leftThighBoneIdx, Quaternion.Identity);
 		if (_leftShinBoneIdx >= 0) _skeleton.SetBonePoseRotation(_leftShinBoneIdx, Quaternion.Identity);
 		if (_leftFootBoneIdx >= 0) _skeleton.SetBonePoseRotation(_leftFootBoneIdx, Quaternion.Identity);
+		if (_rightThighBoneIdx >= 0) _skeleton.SetBonePoseRotation(_rightThighBoneIdx, Quaternion.Identity);
+		if (_rightShinBoneIdx >= 0) _skeleton.SetBonePoseRotation(_rightShinBoneIdx, Quaternion.Identity);
+		if (_rightFootBoneIdx >= 0) _skeleton.SetBonePoseRotation(_rightFootBoneIdx, Quaternion.Identity);
 		if (_rightArmIdx >= 0) _skeleton.SetBonePoseRotation(_rightArmIdx, new Quaternion(ArmHangDownAxis, RightArmHangDownAngle));
 		if (_leftArmIdx >= 0) _skeleton.SetBonePoseRotation(_leftArmIdx, new Quaternion(ArmHangDownAxis, LeftArmHangDownAngle));
 	}
