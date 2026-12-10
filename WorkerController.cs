@@ -1,7 +1,10 @@
+using System.Collections.Generic;
+using System.Linq;
 using Godot;
 
 // Player controller for the human worker (CharacterBody3D).
-// Moves with WASD relative to camera, has capsule collision, squishy deformation on contact.
+// Moves with WASD relative to camera, has capsule collision, squishy deformation on contact,
+// and bone-based leg kick on left mouse button using Armature bone nodes.
 public partial class WorkerController : CharacterBody3D
 {
 	[Export] public float MoveSpeed { get; set; } = 5.0f;
@@ -9,43 +12,166 @@ public partial class WorkerController : CharacterBody3D
 	[Export] public float SquishAmount { get; set; } = 0.3f;
 	[Export] public float SquishRecoverySpeed { get; set; } = 8.0f;
 
+	// Kick properties
+	[Export] public float KickForce { get; set; } = 15.0f;
+	[Export] public float KickRange { get; set; } = 1.5f;
+	[Export] public float KickCooldown { get; set; } = 0.5f;
+	[Export] public float KickDuration { get; set; } = 0.5f;
+	[Export] public float KickThighAngle { get; set; } = 1.6f;   // radians ~92 deg — stronger forward kick
+	[Export] public float KickShinAngle { get; set; } = 0.4f;     // radians ~23 deg — slight knee bend, mostly straight leg
+
+	// Bone names for left leg - set these in the Inspector to match your skeleton
+	[Export] public string LeftThighBoneName { get; set; } = "mixamorig_LeftUpLeg";
+	[Export] public string LeftShinBoneName { get; set; } = "mixamorig_LeftLeg";
+	[Export] public string LeftFootBoneName { get; set; } = "mixamorig_LeftFoot";
+
+	// Kick rotation axis (in local bone space)
+	[Export] public Vector3 ThighRotationAxis { get; set; } = new Vector3(1, 0, 0);
+	[Export] public Vector3 ShinRotationAxis { get; set; } = new Vector3(1, 0, 0);
+	[Export] public float KickDirectionMultiplier { get; set; } = -1.0f;
+
 	private Camera3D? _camera;
 	private MeshInstance3D? _mesh;
+	private Node3D? _armature;
+	private Skeleton3D? _skeleton;
+	private int _leftThighBoneIdx = -1;
+	private int _leftShinBoneIdx = -1;
+	private int _leftFootBoneIdx = -1;
 	private ArrayMesh? _arrayMesh;
 	private Vector3[]? _originalVerts;
 	private Vector3[]? _currentVerts;
 	private float[]? _vertexOffsets;
 
+	// Kick state
+	private bool _isKicking = false;
+	private float _kickTimer = 0f;
+	private float _kickCooldownTimer = 0f;
+	private float _kickAnimTimer = 0f;
+	private bool _kickHitRegistered = false;
+
+	public WorkerController()
+	{
+		GD.Print("[Worker] Constructor called!");
+	}
+
+	public override void _EnterTree()
+	{
+		GD.Print("[Worker] _EnterTree() called!");
+		base._EnterTree();
+	}
+
 	public override void _Ready()
 	{
+		GD.Print("[Worker] ########################################");
+		GD.Print("[Worker] _READY CALLED - WorkerController is active!");
+		GD.Print("[Worker] ########################################");
 		_camera = GetTree().Root.FindChild("Camera3D", true, false) as Camera3D;
 
-		// Collision layers: layer 3 for worker-cube interaction
 		CollisionLayer = 3;
 		CollisionMask = 3;
 
-		// Load and instantiate the male_base.glb model.
+		GD.Print("[Worker] About to load mannequin-man.glb");
 		var scene = GD.Load<PackedScene>("res://mannequin-man.glb");
-		if (scene != null)
+		GD.Print($"[Worker] Loaded scene: {scene != null}");
+		if (scene == null)
 		{
-			var inst = scene.Instantiate<Node3D>();
-			AddChild(inst);
-			inst.Position = new Vector3(0, 0, 0);
+			GD.PrintErr("[Worker] FAILED to load mannequin-man.glb!");
+			return;
+		}
 
-			// Find the mesh in the instantiated scene.
-			foreach (var child in inst.GetChildren())
+		var inst = scene.Instantiate<Node3D>();
+		AddChild(inst);
+		inst.Position = new Vector3(0, 0, 0);
+
+		GD.Print($"[Worker] Instantiated scene children count: {inst.GetChildCount()}");
+		for (int i = 0; i < inst.GetChildCount(); i++)
+		{
+			var child = inst.GetChild(i);
+			GD.Print($"[Worker] Child {i}: {child.GetType().Name} '{child.Name}'");
+		}
+
+		// Find Armature (Node3D that contains Skeleton3D)
+		_armature = FindNodeByNameRecursive(inst, "Armature");
+		if (_armature != null)
+		{
+			GD.Print($"[Worker] Found Armature: '{_armature.Name}'");
+			PrintNodeTree(_armature, 0);
+
+			// Find Skeleton3D under Armature
+			_skeleton = FindNodeOfTypeRecursive<Skeleton3D>(_armature);
+			if (_skeleton != null)
 			{
-				if (child is MeshInstance3D mi && mi.Mesh != null)
+				GD.Print($"[Worker] Found Skeleton3D: '{_skeleton.Name}', bone count: {_skeleton.GetBoneCount()}");
+				for (int b = 0; b < _skeleton.GetBoneCount(); b++)
 				{
-					_mesh = mi;
-					break;
+					var boneName = _skeleton.GetBoneName(b);
+					GD.Print($"[Worker]   Bone {b}: {boneName}");
 				}
+
+				// Find left leg bones by name pattern
+				var allNames = new List<string>();
+				for (int b = 0; b < _skeleton.GetBoneCount(); b++)
+					allNames.Add(_skeleton.GetBoneName(b));
+
+				var thighIdx = FindBoneIndexByPattern(allNames, new[] {
+					"mixamorig_leftupleg", "leftupleg", "mixamorig_leftthigh", "leftthigh",
+					"mixamorig_left_up_leg", "left_up_leg", "mixamorig_leftup_leg", "leftup_leg",
+					"mixamorig_l_upperleg", "l_upperleg", "mixamorig_lthigh", "lthigh",
+					"mixamorig_leftleg", "leftleg"
+				}) ?? FindBoneIndexByPosition(allNames, _skeleton, true, "thigh");
+				_leftThighBoneIdx = thighIdx.HasValue ? thighIdx.Value : -1;
+				var shinIdx = FindBoneIndexByPattern(allNames, new[] {
+					"mixamorig_leftleg", "leftleg", "mixamorig_leftshin", "leftshin",
+					"mixamorig_left_shin", "left_shin", "mixamorig_left_lower_leg", "left_lower_leg",
+					"mixamorig_l_lowerleg", "l_lowerleg", "mixamorig_lshin", "lshin",
+					"mixamorig_leftcalf", "leftcalf"
+				}) ?? FindBoneIndexByPosition(allNames, _skeleton, true, "shin");
+				_leftShinBoneIdx = shinIdx.HasValue ? shinIdx.Value : -1;
+				var footIdx = FindBoneIndexByPattern(allNames, new[] {
+					"mixamorig_leftfoot", "leftfoot", "mixamorig_left_foot", "left_foot",
+					"mixamorig_lfoot", "lfoot", "mixamorig_lefttoe", "lefttoe"
+				}) ?? FindBoneIndexByPosition(allNames, _skeleton, true, "foot");
+				_leftFootBoneIdx = footIdx.HasValue ? footIdx.Value : -1;
+
+				GD.Print($"[Worker] Left leg bone indices: thigh={_leftThighBoneIdx}, shin={_leftShinBoneIdx}, foot={_leftFootBoneIdx}");
+
+				// Override with Inspector-set bone names if provided
+				if (!string.IsNullOrEmpty(LeftThighBoneName))
+				{
+					var idx = allNames.IndexOf(LeftThighBoneName);
+					if (idx >= 0) _leftThighBoneIdx = idx;
+				}
+				if (!string.IsNullOrEmpty(LeftShinBoneName))
+				{
+					var idx = allNames.IndexOf(LeftShinBoneName);
+					if (idx >= 0) _leftShinBoneIdx = idx;
+				}
+				if (!string.IsNullOrEmpty(LeftFootBoneName))
+				{
+					var idx = allNames.IndexOf(LeftFootBoneName);
+					if (idx >= 0) _leftFootBoneIdx = idx;
+				}
+				GD.Print($"[Worker] Final left leg bone indices: thigh={_leftThighBoneIdx}, shin={_leftShinBoneIdx}, foot={_leftFootBoneIdx}");
 			}
-			// Also check if the root is a MeshInstance3D
-			if (_mesh == null && inst is MeshInstance3D miRoot && miRoot.Mesh != null)
+			else
 			{
-				_mesh = miRoot;
+				GD.PrintErr("[Worker] No Skeleton3D found under Armature!");
 			}
+		}
+		else
+		{
+			GD.PrintErr("[Worker] No Armature found in hierarchy!");
+		}
+
+		// Find the mesh for squish deformation.
+		_mesh = FindMeshInstanceRecursive(inst);
+		if (_mesh != null)
+		{
+			GD.Print($"[Worker] Found MeshInstance3D: '{_mesh.Name}' with mesh {_mesh.Mesh.GetType().Name}");
+		}
+		else
+		{
+			GD.PrintErr("[Worker] No MeshInstance3D found in entire hierarchy!");
 		}
 
 		if (_mesh != null && _mesh.Mesh is ArrayMesh am)
@@ -55,77 +181,155 @@ public partial class WorkerController : CharacterBody3D
 		}
 
 		// Align visual mesh so its bottom sits exactly on y=0 (ground).
-		// Also create accurate collision shape from the mesh.
 		if (_mesh != null && _mesh.Mesh != null)
 		{
 			var aabb = _mesh.Mesh.GetAabb();
 			float bottomOffset = -aabb.Position.Y;
 			_mesh.Position = new Vector3(_mesh.Position.X, bottomOffset, _mesh.Position.Z);
 
-			// Create ConvexPolygonShape3D from the mesh for accurate collision.
-			// This captures the actual human shape (limbs, torso, head).
-			var convexShape = new ConvexPolygonShape3D();
-			var points = new System.Collections.Generic.List<Vector3>();
-
-			// Extract vertices from all surfaces of the mesh.
-			for (int surf = 0; surf < _mesh.Mesh.GetSurfaceCount(); surf++)
-			{
-				var arrays = _mesh.Mesh.SurfaceGetArrays(surf);
-				var verts = (Vector3[])arrays[(int)ArrayMesh.ArrayType.Vertex];
-				if (verts != null)
-				{
-					// Transform vertices to mesh local space.
-					foreach (var v in verts)
-					{
-						points.Add(v);
-					}
-				}
-			}
-
-			if (points.Count > 0)
-			{
-				convexShape.Points = points.ToArray();
-				GD.Print($"[Worker] ConvexPolygonShape3D created with {points.Count} points");
-				GD.Print($"[Worker] bottomOffset = {bottomOffset}");
-
-				var collision = new CollisionShape3D
-				{
-					Shape = convexShape,
-					Position = new Vector3(0, bottomOffset, 0) // align with visual mesh
-				};
-				AddChild(collision);
-			}
-			else
-			{
-				// Fallback: capsule fitted to AABB
-				Vector3 meshSize = aabb.Size;
-				float radius = Mathf.Max(meshSize.X, meshSize.Z) * 0.5f;
-				radius = Mathf.Clamp(radius, 0.25f, 0.5f);
-				float cylinderHeight = Mathf.Max(meshSize.Y - 2.0f * radius, 0.1f);
-				float capsuleCenterY = meshSize.Y * 0.5f + bottomOffset;
-
-				var collision = new CollisionShape3D
-				{
-					Shape = new CapsuleShape3D { Radius = radius, Height = cylinderHeight },
-					Position = new Vector3(0, capsuleCenterY, 0)
-				};
-				AddChild(collision);
-			}
-		}
-		else
-		{
-			// Fallback capsule
 			var collision = new CollisionShape3D
 			{
-				Shape = new CapsuleShape3D { Radius = 0.35f, Height = 1.1f },
-				Position = new Vector3(0, 0.9f, 0)
+				Shape = new ConvexPolygonShape3D(),
+				Position = new Vector3(0, bottomOffset, 0)
 			};
+
+			var convex = (ConvexPolygonShape3D)collision.Shape;
+			var points = new Godot.Collections.Array<Vector3>();
+			for (int s = 0; s < _mesh.Mesh.GetSurfaceCount(); s++)
+			{
+				var arrays = _mesh.Mesh.SurfaceGetArrays(s);
+				if (arrays.Count > 0 && arrays[0].VariantType == Variant.Type.PackedVector3Array)
+				{
+					var verts = arrays[0].AsVector3Array();
+					foreach (var v in verts) points.Add(v);
+				}
+			}
+			if (points.Count > 0)
+			{
+				convex.Points = points.ToArray();
+				GD.Print($"[Worker] ConvexPolygonShape3D created with {points.Count} points");
+			}
 			AddChild(collision);
 		}
 	}
 
+	private void PrintNodeTree(Node node, int depth)
+	{
+		var indent = new string(' ', depth * 2);
+		GD.Print($"[Worker] {indent}{node.GetType().Name} '{node.Name}'");
+		foreach (var child in node.GetChildren())
+		{
+			PrintNodeTree(child, depth + 1);
+		}
+	}
+
+	private Node3D? FindNodeByNameRecursive(Node node, string name)
+	{
+		if (node.Name == name)
+		{
+			return node as Node3D;
+		}
+		foreach (var child in node.GetChildren())
+		{
+			var result = FindNodeByNameRecursive(child, name);
+			if (result != null) return result;
+		}
+		return null;
+	}
+
+	private T? FindNodeOfTypeRecursive<T>(Node node) where T : Node
+	{
+		if (node is T t) return t;
+		foreach (var child in node.GetChildren())
+		{
+			var result = FindNodeOfTypeRecursive<T>(child);
+			if (result != null) return result;
+		}
+		return null;
+	}
+
+	private int? FindBoneIndexByPattern(List<string> names, string[] patterns)
+	{
+		for (int i = 0; i < names.Count; i++)
+		{
+			var nameLower = names[i].ToLower();
+			foreach (var p in patterns)
+			{
+				if (nameLower.Contains(p.ToLower()))
+				{
+					GD.Print($"[Worker] Bone pattern matched: '{names[i]}' contains '{p}' -> index {i}");
+					return i;
+				}
+			}
+		}
+		return null;
+	}
+
+	private int? FindBoneIndexByPosition(List<string> names, Skeleton3D skeleton, bool leftSide, string type)
+	{
+		// Heuristic: use bone rest pose position to determine left/right and leg segment
+		int bestIdx = -1;
+		float bestScore = float.MinValue;
+
+		for (int i = 0; i < names.Count; i++)
+		{
+			var rest = skeleton.GetBoneRest(i);
+			var pos = rest.Origin;
+			bool isLeft = leftSide ? pos.X < -0.05f : pos.X > 0.05f;
+			if (!isLeft) continue;
+
+			float score = 0f;
+			if (type == "thigh") score = pos.Y; // Higher Y = thigh/hip
+			else if (type == "shin") score = -Mathf.Abs(pos.Y); // Near zero Y (mid leg)
+			else if (type == "foot") score = -pos.Y; // Lower Y = foot
+
+			if (score > bestScore)
+			{
+				bestScore = score;
+				bestIdx = i;
+			}
+		}
+		return bestIdx;
+	}
+
+	private MeshInstance3D? FindMeshInstanceRecursive(Node node)
+	{
+		if (node is MeshInstance3D mi && mi.Mesh != null)
+		{
+			GD.Print($"[Worker] FindMeshInstanceRecursive: FOUND MeshInstance3D '{node.Name}'");
+			return mi;
+		}
+		foreach (var child in node.GetChildren())
+		{
+			var result = FindMeshInstanceRecursive(child);
+			if (result != null) return result;
+		}
+		return null;
+	}
+
 	public override void _PhysicsProcess(double delta)
 	{
+		// Kick input handling
+		if (Input.IsMouseButtonPressed(MouseButton.Left) && _kickCooldownTimer <= 0f && !_isKicking)
+		{
+			GD.Print("[Worker] LMB pressed - starting kick");
+			StartKick();
+		}
+
+		if (_kickCooldownTimer > 0f)
+			_kickCooldownTimer -= (float)delta;
+
+		if (_isKicking)
+		{
+			_kickTimer -= (float)delta;
+			if (_kickTimer <= 0f)
+			{
+				_isKicking = false;
+				_kickCooldownTimer = KickCooldown;
+				ResetKickBones();
+			}
+		}
+
 		// Camera-relative ground directions.
 		var camBasis = _camera != null ? _camera.GlobalTransform.Basis : GlobalTransform.Basis;
 		var forward = -camBasis.Z;
@@ -145,7 +349,6 @@ public partial class WorkerController : CharacterBody3D
 		if (dir != Vector3.Zero)
 		{
 			Velocity = dir.Normalized() * MoveSpeed;
-			// Face the camera's forward direction (projected on ground), not movement direction
 			var cameraForward = -camBasis.Z;
 			cameraForward.Y = 0;
 			cameraForward = cameraForward.Normalized();
@@ -159,22 +362,38 @@ public partial class WorkerController : CharacterBody3D
 
 		MoveAndSlide();
 
-		// Check collisions after moving.
+		// Kick bone animation and hit detection during active kick
+		if (_isKicking)
+		{
+			UpdateKickBones((float)delta);
+			float progress = _kickAnimTimer / KickDuration;
+			if (progress >= 0.35f && progress <= 0.55f && !_kickHitRegistered)
+			{
+				PerformKickHit();
+				_kickHitRegistered = true;
+			}
+			if (progress > 0.55f)
+			{
+				_kickHitRegistered = false;
+			}
+		}
+
+		// Check collisions after moving (squish only when not kicking)
 		for (int i = 0; i < GetSlideCollisionCount(); i++)
 		{
 			var collision = GetSlideCollision(i);
 			if (collision != null)
 			{
 				var collider = collision.GetCollider();
-				GD.Print($"[Worker] Collision with: {collider?.GetType().Name ?? "null"} (is RigidBody3D: {collider is RigidBody3D})");
-				SquishVertices(collision.GetNormal());
+				if (!_isKicking)
+				{
+					SquishVertices(collision.GetNormal());
+				}
 
-				// Push RigidBody3D objects we collide with.
 				if (collider is RigidBody3D rb)
 				{
-					GD.Print($"[Worker] Pushing RigidBody3D: {rb.Name}, mass={rb.Mass}");
 					var pushDir = -collision.GetNormal();
-					pushDir.Y = 0; // Keep push horizontal
+					pushDir.Y = 0;
 					if (pushDir != Vector3.Zero)
 					{
 						pushDir = pushDir.Normalized();
@@ -184,28 +403,122 @@ public partial class WorkerController : CharacterBody3D
 			}
 		}
 
-		// Recover squish over time.
-		if (_vertexOffsets != null)
+		// Recover squish over time (only when not kicking)
+		if (!_isKicking && _vertexOffsets != null)
 		{
+			bool anyOffset = false;
 			for (int i = 0; i < _vertexOffsets.Length; i++)
 			{
 				if (Mathf.Abs(_vertexOffsets[i]) > 0.001f)
 				{
 					_vertexOffsets[i] = Mathf.MoveToward(_vertexOffsets[i], 0f, SquishRecoverySpeed * (float)delta);
+					anyOffset = true;
 				}
 			}
-			ApplyVertexOffsets();
+			if (anyOffset) ApplyVertexOffsets();
+		}
+	}
+
+	private void StartKick()
+	{
+		_isKicking = true;
+		_kickTimer = KickDuration;
+		_kickAnimTimer = 0f;
+
+		if (_vertexOffsets != null)
+		{
+			for (int i = 0; i < _vertexOffsets.Length; i++)
+			{
+				_vertexOffsets[i] = 0f;
+			}
+		}
+		ApplyVertexOffsets();
+
+		GD.Print("[Worker] Kick started!");
+	}
+
+	private void ResetKickBones()
+	{
+		if (_skeleton == null) return;
+		if (_leftThighBoneIdx >= 0) _skeleton.SetBonePoseRotation(_leftThighBoneIdx, Quaternion.Identity);
+		if (_leftShinBoneIdx >= 0) _skeleton.SetBonePoseRotation(_leftShinBoneIdx, Quaternion.Identity);
+		if (_leftFootBoneIdx >= 0) _skeleton.SetBonePoseRotation(_leftFootBoneIdx, Quaternion.Identity);
+	}
+
+	private void UpdateKickBones(float delta)
+	{
+		if (_skeleton == null || _leftThighBoneIdx < 0) return;
+
+		_kickAnimTimer += delta;
+		float progress = _kickAnimTimer / KickDuration;
+
+		float thighAngle = 0f;
+		float shinAngle = 0f;
+
+		if (progress < 0.4f)
+		{
+			float t = progress / 0.4f;
+			float ease = Mathf.Sin(t * Mathf.Pi * 0.5f);
+			thighAngle = KickDirectionMultiplier * KickThighAngle * ease;
+			shinAngle = KickDirectionMultiplier * KickShinAngle * ease;
+		}
+		else
+		{
+			float t = (progress - 0.4f) / 0.6f;
+			float ease = Mathf.Cos(t * Mathf.Pi * 0.5f);
+			thighAngle = KickDirectionMultiplier * KickThighAngle * ease;
+			shinAngle = KickDirectionMultiplier * KickShinAngle * ease;
+		}
+
+		// Rotate thigh around configured axis (hip hinge)
+		if (_leftThighBoneIdx >= 0)
+			_skeleton.SetBonePoseRotation(_leftThighBoneIdx, new Quaternion(ThighRotationAxis, thighAngle));
+
+		// Rotate shin around configured axis (knee hinge)
+		if (_leftShinBoneIdx >= 0)
+			_skeleton.SetBonePoseRotation(_leftShinBoneIdx, new Quaternion(ShinRotationAxis, shinAngle));
+
+		if (_leftFootBoneIdx >= 0)
+			_skeleton.SetBonePoseRotation(_leftFootBoneIdx, new Quaternion(ShinRotationAxis, shinAngle * 0.5f));
+	}
+
+	private void SetupVertexBuffers()
+	{
+		if (_arrayMesh == null) return;
+		var arrays = _arrayMesh.SurfaceGetArrays(0);
+		var verts = arrays[(int)ArrayMesh.ArrayType.Vertex];
+
+		GD.Print($"[Worker] SetupVertexBuffers: verts VariantType = {verts.VariantType}");
+
+		if (verts.VariantType == Variant.Type.PackedVector3Array)
+		{
+			var packedArray = verts.AsVector3Array();
+			_originalVerts = new Vector3[packedArray.Length];
+			for (int i = 0; i < packedArray.Length; i++)
+			{
+				_originalVerts[i] = packedArray[i];
+			}
+			GD.Print($"[Worker] Got PackedVector3Array with {packedArray.Length} vertices");
+		}
+		else
+		{
+			GD.PrintErr($"[Worker] Unknown vertex array type: {verts.VariantType}");
+		}
+
+		if (_originalVerts != null && _originalVerts.Length > 0)
+		{
+			_currentVerts = new Vector3[_originalVerts.Length];
+			_vertexOffsets = new float[_originalVerts.Length];
+			GD.Print($"[Worker] SetupVertexBuffers: _originalVerts length = {_originalVerts.Length}");
 		}
 	}
 
 	private void SquishVertices(Vector3 normal)
 	{
-		if (_arrayMesh == null || _originalVerts == null) return;
+		if (_arrayMesh == null || _originalVerts == null || _vertexOffsets == null || _mesh == null) return;
 
-		// Transform normal to mesh local space.
 		var localNormal = (GlobalTransform.Basis.Inverse() * normal).Normalized();
 
-		// Push vertices that face the collision inward.
 		for (int i = 0; i < _originalVerts.Length; i++)
 		{
 			var vertNormal = _originalVerts[i].Normalized();
@@ -243,16 +556,32 @@ public partial class WorkerController : CharacterBody3D
 		_arrayMesh = newMesh;
 	}
 
-	private void SetupVertexBuffers()
+	private void PerformKickHit()
 	{
-		if (_arrayMesh == null) return;
-		var arrays = _arrayMesh.SurfaceGetArrays(0);
-		var verts = arrays[(int)ArrayMesh.ArrayType.Vertex];
-		if (verts.Obj != null)
+		var kickOrigin = GlobalPosition + Vector3.Up * 0.5f;
+		var kickDirection = -GlobalTransform.Basis.Z;
+		kickDirection.Y = 0;
+		kickDirection = kickDirection.Normalized();
+
+		var spaceState = GetWorld3D().DirectSpaceState;
+		var query = PhysicsRayQueryParameters3D.Create(kickOrigin, kickOrigin + kickDirection * KickRange);
+		query.CollisionMask = 3;
+		query.Exclude = new Godot.Collections.Array<Rid> { GetRid() };
+
+		var result = spaceState.IntersectRay(query);
+		if (result.Count > 0)
 		{
-			_originalVerts = (Vector3[])verts;
-			_currentVerts = new Vector3[_originalVerts.Length];
-			_vertexOffsets = new float[_originalVerts.Length];
+			var collider = result["collider"].AsGodotObject();
+			var hitPosition = (Vector3)result["position"];
+
+			GD.Print($"[Worker] Kick hit: {collider?.GetType().Name ?? "null"}");
+
+			if (collider is RigidBody3D rb)
+			{
+				var impulse = kickDirection * KickForce * rb.Mass;
+				impulse.Y = KickForce * 0.5f;
+				rb.ApplyImpulse(impulse, hitPosition - rb.GlobalPosition);
+			}
 		}
 	}
 }
