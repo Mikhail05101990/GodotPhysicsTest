@@ -72,6 +72,7 @@ public partial class WorkerController : CharacterBody3D
 	private int _rightArmIdx = -1;
 	private int _leftShoulderIdx = -1;
 	private int _leftArmIdx = -1;
+
 	private ArrayMesh? _arrayMesh;
 	private Vector3[]? _originalVerts;
 	private Vector3[]? _currentVerts;
