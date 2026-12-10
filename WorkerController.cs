@@ -309,30 +309,56 @@ public partial class WorkerController : CharacterBody3D
 			float bottomOffset = -aabb.Position.Y;
 			_mesh.Position = new Vector3(_mesh.Position.X, bottomOffset, _mesh.Position.Z);
 
-			var collision = new CollisionShape3D
-			{
-				Shape = new ConvexPolygonShape3D(),
-				Position = new Vector3(0, bottomOffset, 0)
-			};
-
-			var convex = (ConvexPolygonShape3D)collision.Shape;
-			var points = new Godot.Collections.Array<Vector3>();
-			for (int s = 0; s < _mesh.Mesh.GetSurfaceCount(); s++)
-			{
-				var arrays = _mesh.Mesh.SurfaceGetArrays(s);
-				if (arrays.Count > 0 && arrays[0].VariantType == Variant.Type.PackedVector3Array)
-				{
-					var verts = arrays[0].AsVector3Array();
-					foreach (var v in verts) points.Add(v);
-				}
-			}
-			if (points.Count > 0)
-			{
-				convex.Points = points.ToArray();
-				GD.Print($"[Worker] ConvexPolygonShape3D created with {points.Count} points");
-			}
-			AddChild(collision);
+			// Per-limb capsule collision — avoids complex convex hull issues that cause
+			// ground penetration / falling through the floor while running. Each limb
+			// gets its own capsule positioned at the bone rest origin so legs and arms
+			// collide independently with other objects.
+			AddLimbCapsule(_skeleton, _leftThighBoneIdx, 0.14f, 0.5f, "LeftThigh");
+			AddLimbCapsule(_skeleton, _leftShinBoneIdx, 0.12f, 0.5f, "LeftShin");
+			AddLimbCapsule(_skeleton, _leftFootBoneIdx, 0.12f, 0.25f, "LeftFoot");
+			AddLimbCapsule(_skeleton, _rightThighBoneIdx, 0.14f, 0.5f, "RightThigh");
+			AddLimbCapsule(_skeleton, _rightShinBoneIdx, 0.12f, 0.5f, "RightShin");
+			AddLimbCapsule(_skeleton, _rightFootBoneIdx, 0.12f, 0.25f, "RightFoot");
+			AddLimbCapsule(_skeleton, _leftArmIdx, 0.10f, 0.45f, "LeftArm");
+			AddLimbCapsule(_skeleton, _rightArmIdx, 0.10f, 0.45f, "RightArm");
+			// Torso capsule at center (bone 0 = hips)
+			AddLimbCapsule(_skeleton, 0, 0.18f, 0.9f, "Torso");
+			GD.Print("[Worker] Per-limb capsule collisions created");
 		}
+	}
+
+	// Computes the bone rest position in WorkerController local space by walking
+	// up the bone parent chain (each bone rest is relative to its parent) and then
+	// applying the skeleton node's global transform.
+	private Vector3 ComputeBoneRestLocalPosition(Skeleton3D skeleton, int boneIdx)
+	{
+		Transform3D total = Transform3D.Identity;
+		int idx = boneIdx;
+		while (idx >= 0)
+		{
+			var rest = skeleton.GetBoneRest(idx);
+			total = rest * total;
+			idx = skeleton.GetBoneParent(idx);
+		}
+		// Bone rest position in skeleton-local space -> world space -> WorkerController local space
+		var worldPos = skeleton.GlobalTransform * total.Origin;
+		return ToLocal(worldPos);
+	}
+
+	private void AddLimbCapsule(Skeleton3D? skeleton, int boneIdx, float radius, float height, string name)
+	{
+		if (skeleton == null || boneIdx < 0) return;
+		var pos = ComputeBoneRestLocalPosition(skeleton, boneIdx);
+		// Shift capsule up by half height so its bottom sits at the bone joint
+		pos.Y += height * 0.5f;
+		var capsule = new CollisionShape3D
+		{
+			Name = name,
+			Shape = new CapsuleShape3D { Radius = radius, Height = height },
+			Position = pos
+		};
+		AddChild(capsule);
+		GD.Print($"[Worker] {name} capsule collision added at {pos}");
 	}
 
 	private void PrintNodeTree(Node node, int depth)
