@@ -34,6 +34,9 @@ public partial class WorkerController : CharacterBody3D
 	[Export] public float WalkLegAngle { get; set; } = 0.5f;    // radians ~29 deg — leg lift when walking
 	[Export] public float WalkLegSpeed { get; set; } = 8.0f;    // leg cycle speed
 
+	// Strafe leg animation — step legs out to the side when moving left/right
+	[Export] public float StrafeLegAngle { get; set; } = 0.4f;  // radians ~23 deg — leg steps sideways
+
 	// Body lean forward when walking
 	[Export] public float BodyLeanAmount { get; set; } = 0.3f;  // radians ~17 deg forward lean
 	[Export] public float BodyLeanSpeed { get; set; } = 8.0f;   // lean interpolation speed
@@ -235,6 +238,16 @@ public partial class WorkerController : CharacterBody3D
 				}
 				GD.Print($"[Worker] Right leg bone indices: thigh={_rightThighBoneIdx}, shin={_rightShinBoneIdx}, foot={_rightFootBoneIdx}");
 
+				// Diagnostics: verify detected bone names match expected leg bones
+				if (_skeleton != null)
+				{
+					var leftThighName = _leftThighBoneIdx >= 0 ? _skeleton.GetBoneName(_leftThighBoneIdx).ToString() : "NONE";
+					var leftShinName = _leftShinBoneIdx >= 0 ? _skeleton.GetBoneName(_leftShinBoneIdx).ToString() : "NONE";
+					var rightThighName = _rightThighBoneIdx >= 0 ? _skeleton.GetBoneName(_rightThighBoneIdx).ToString() : "NONE";
+					var rightShinName = _rightShinBoneIdx >= 0 ? _skeleton.GetBoneName(_rightShinBoneIdx).ToString() : "NONE";
+					GD.Print($"[Worker] Bone name check: L thigh='{leftThighName}' ({_leftThighBoneIdx}), L shin='{leftShinName}' ({_leftShinBoneIdx}), R thigh='{rightThighName}' ({_rightThighBoneIdx}), R shin='{rightShinName}' ({_rightShinBoneIdx})");
+				}
+
 				// Arm bone detection
 				var rightShoulderIdx = FindBoneIndexByPattern(allNames, new[] {
 					"mixamorig_rightshoulder", "rightshoulder"
@@ -332,12 +345,17 @@ public partial class WorkerController : CharacterBody3D
 	{
 		var toRemove = new List<CollisionShape3D>();
 		CollectCollisionShapesUnder(this, toRemove);
+		GD.Print($"[Worker] Found {toRemove.Count} total CollisionShape3D nodes under Worker");
 		foreach (var col in toRemove)
 		{
 			if (!_boneCollisions.ContainsValue(col))
 			{
 				GD.Print($"[Worker] Removed rogue CollisionShape3D: '{col.Name}' at {col.GlobalPosition}");
 				col.QueueFree();
+			}
+			else
+			{
+				GD.Print($"[Worker] Kept bone capsule: '{col.Name}' at {col.GlobalPosition}");
 			}
 		}
 	}
@@ -672,17 +690,55 @@ public partial class WorkerController : CharacterBody3D
 		// Walking leg animation — alternating gait, one leg forward at a time, scaled by movement speed
 		if (_skeleton != null && Velocity != Vector3.Zero && !_isKicking)
 		{
-			float legPhase = Mathf.Sin(_walkTimer * WalkLegSpeed) * WalkLegAngle;
+			_walkTimer += (float)delta;
 
-			// Left leg forward when sine positive, right leg forward when negative (alternating)
-			if (_leftThighBoneIdx >= 0)
-				_skeleton.SetBonePoseRotation(_leftThighBoneIdx, new Quaternion(ThighRotationAxis, legPhase));
-			if (_leftShinBoneIdx >= 0)
-				_skeleton.SetBonePoseRotation(_leftShinBoneIdx, new Quaternion(ShinRotationAxis, legPhase * 0.5f));
-			if (_rightThighBoneIdx >= 0)
-				_skeleton.SetBonePoseRotation(_rightThighBoneIdx, new Quaternion(ThighRotationAxis, -legPhase));
-			if (_rightShinBoneIdx >= 0)
-				_skeleton.SetBonePoseRotation(_rightShinBoneIdx, new Quaternion(ShinRotationAxis, -legPhase * 0.5f));
+			// Determine movement direction relative to camera: forward/backward vs sideways
+			Vector3 moveDir = Velocity.Normalized();
+			float forwardDot = moveDir.Dot(forward);
+			float rightDot = moveDir.Dot(right);
+
+			if (Mathf.Abs(forwardDot) >= Mathf.Abs(rightDot))
+			{
+				// Forward/backward movement — swing legs around X axis (unchanged)
+				float legPhase = Mathf.Sin(_walkTimer * WalkLegSpeed) * WalkLegAngle;
+
+				// Left leg forward when sine positive, right leg forward when negative (alternating)
+				if (_leftThighBoneIdx >= 0)
+					_skeleton.SetBonePoseRotation(_leftThighBoneIdx, new Quaternion(ThighRotationAxis, legPhase));
+				if (_leftShinBoneIdx >= 0)
+					_skeleton.SetBonePoseRotation(_leftShinBoneIdx, new Quaternion(ShinRotationAxis, legPhase * 0.5f));
+				if (_rightThighBoneIdx >= 0)
+					_skeleton.SetBonePoseRotation(_rightThighBoneIdx, new Quaternion(ThighRotationAxis, -legPhase));
+				if (_rightShinBoneIdx >= 0)
+					_skeleton.SetBonePoseRotation(_rightShinBoneIdx, new Quaternion(ShinRotationAxis, -legPhase * 0.5f));
+				if (_leftFootBoneIdx >= 0)
+					_skeleton.SetBonePoseRotation(_leftFootBoneIdx, Quaternion.Identity);
+				if (_rightFootBoneIdx >= 0)
+					_skeleton.SetBonePoseRotation(_rightFootBoneIdx, Quaternion.Identity);
+			}
+			else
+			{
+				// Sideways movement (strafe) — whole leg rotates around Z axis
+				// Left leg swings left (outward), right leg swings right (outward) — they diverge from center.
+				// Abs() keeps angle always positive so legs only swing outward, never inward.
+				float strafePhase = Mathf.Abs(Mathf.Sin(_walkTimer * WalkLegSpeed)) * StrafeLegAngle;
+
+				// Flipped signs: mirrored skeleton bones need opposite sign to swing outward visually.
+				// Left leg swings right visually on negative Z, so use positive Z to swing left.
+				// Right leg swings left visually on positive Z, so use negative Z to swing right.
+				if (_leftThighBoneIdx >= 0)
+					_skeleton.SetBonePoseRotation(_leftThighBoneIdx, new Quaternion(new Vector3(0, 0, 1), strafePhase));
+				if (_leftShinBoneIdx >= 0)
+					_skeleton.SetBonePoseRotation(_leftShinBoneIdx, new Quaternion(new Vector3(0, 0, 1), strafePhase * 0.5f));
+				if (_leftFootBoneIdx >= 0)
+					_skeleton.SetBonePoseRotation(_leftFootBoneIdx, Quaternion.Identity);
+				if (_rightThighBoneIdx >= 0)
+					_skeleton.SetBonePoseRotation(_rightThighBoneIdx, new Quaternion(new Vector3(0, 0, 1), -strafePhase));
+				if (_rightShinBoneIdx >= 0)
+					_skeleton.SetBonePoseRotation(_rightShinBoneIdx, new Quaternion(new Vector3(0, 0, 1), -strafePhase * 0.5f));
+				if (_rightFootBoneIdx >= 0)
+					_skeleton.SetBonePoseRotation(_rightFootBoneIdx, Quaternion.Identity);
+			}
 		}
 		else if (_skeleton != null && Velocity == Vector3.Zero && !_isKicking)
 		{
@@ -696,13 +752,21 @@ public partial class WorkerController : CharacterBody3D
 			_walkTimer = 0f;
 		}
 
-		// Body lean forward when walking — pitch the whole body forward based on movement speed
+		// Body lean forward/backward when walking — no side incline when strafing
 		if (_armature != null)
 		{
-			float targetLean = Velocity != Vector3.Zero ? BodyLeanAmount : 0f;
-			float currentLean = _armature.Rotation.X;
-			float newLean = Mathf.LerpAngle(currentLean, targetLean, BodyLeanSpeed * (float)delta);
-			_armature.Rotation = new Vector3(newLean, _armature.Rotation.Y, _armature.Rotation.Z);
+			float targetPitch = 0f;
+
+			if (Velocity != Vector3.Zero)
+			{
+				Vector3 moveDir = Velocity.Normalized();
+				float forwardDot = moveDir.Dot(forward);
+				targetPitch = forwardDot * BodyLeanAmount; // forward = positive, backward = negative
+			}
+
+			float currentPitch = _armature.Rotation.X;
+			float newPitch = Mathf.LerpAngle(currentPitch, targetPitch, BodyLeanSpeed * (float)delta);
+			_armature.Rotation = new Vector3(newPitch, _armature.Rotation.Y, 0f);
 		}
 
 		// Check collisions after moving (squish only when not kicking)
