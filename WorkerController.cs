@@ -123,6 +123,10 @@ public partial class WorkerController : CharacterBody3D
 		AddChild(inst);
 		inst.Position = new Vector3(0, 0, 0);
 
+		// Remove any CollisionShape3D nodes that come embedded in the GLB
+		// (e.g. a leftover sphere collision above the head) — we create our own
+		RemoveCollisionShapesFromNode(inst);
+
 		GD.Print($"[Worker] Instantiated scene children count: {inst.GetChildCount()}");
 		for (int i = 0; i < inst.GetChildCount(); i++)
 		{
@@ -316,6 +320,36 @@ public partial class WorkerController : CharacterBody3D
 			// Simple capsules avoid complex convex hull issues that cause ground penetration.
 			CreateBoneCollisions();
 			GD.Print("[Worker] Bone collision shapes created for all skeleton bones");
+
+			// Second pass: remove any remaining CollisionShape3D not in our bone dictionary
+			// (catches rogue shapes embedded in the GLB that the first pass may have missed)
+			RemoveRogueCollisionShapes();
+		}
+	}
+
+	// Removes any CollisionShape3D under this Worker that is not one of our bone capsules.
+	private void RemoveRogueCollisionShapes()
+	{
+		var toRemove = new List<CollisionShape3D>();
+		CollectCollisionShapesUnder(this, toRemove);
+		foreach (var col in toRemove)
+		{
+			if (!_boneCollisions.ContainsValue(col))
+			{
+				GD.Print($"[Worker] Removed rogue CollisionShape3D: '{col.Name}' at {col.GlobalPosition}");
+				col.QueueFree();
+			}
+		}
+	}
+
+	private void CollectCollisionShapesUnder(Node node, List<CollisionShape3D> list)
+	{
+		foreach (var child in node.GetChildren())
+		{
+			if (child is CollisionShape3D cs)
+				list.Add(cs);
+			else
+				CollectCollisionShapesUnder(child, list);
 		}
 	}
 
@@ -335,15 +369,49 @@ public partial class WorkerController : CharacterBody3D
 		if (_skeleton == null) return;
 
 		int boneCount = _skeleton.GetBoneCount();
+		bool headCreated = false;
 		for (int i = 0; i < boneCount; i++)
 		{
 			var boneName = _skeleton.GetBoneName(i).ToString();
+			var lower = boneName.ToLower();
+
+			// Only create ONE head capsule — skip duplicate head bones (e.g. head_end, head_top)
+			if (lower.Contains("head"))
+			{
+				if (headCreated)
+				{
+					GD.Print($"[Worker] Skipping duplicate head bone: '{boneName}' (index {i})");
+					continue;
+				}
+				headCreated = true;
+				GD.Print($"[Worker] Creating head capsule for bone: '{boneName}' (index {i})");
+			}
+
 			var (radius, height) = GetCapsuleSizeForBone(boneName);
 			var col = AddBoneCapsule(i, radius, height, boneName);
 			if (col != null)
 				_boneCollisions[i] = col;
 		}
 		GD.Print($"[Worker] Created {_boneCollisions.Count} bone collision shapes");
+	}
+
+	// Recursively removes any CollisionShape3D nodes embedded in the GLB
+	// (e.g. a leftover sphere above the head) so only our custom bone capsules remain.
+	private void RemoveCollisionShapesFromNode(Node node)
+	{
+		var toRemove = new List<Node>();
+		foreach (var child in node.GetChildren())
+		{
+			if (child is CollisionShape3D)
+				toRemove.Add(child);
+			else
+				RemoveCollisionShapesFromNode(child);
+		}
+		foreach (var n in toRemove)
+		{
+			GD.Print($"[Worker] Removed embedded CollisionShape3D: '{n.Name}'");
+			n.QueueFree();
+		}
 	}
 
 	private (float radius, float height) GetCapsuleSizeForBone(string boneName)
@@ -353,28 +421,34 @@ public partial class WorkerController : CharacterBody3D
 		if (lower.Contains("neck")) return (0.10f, 0.25f);
 		if (lower.Contains("spine")) return (0.16f, 0.4f);
 		if (lower.Contains("hips")) return (0.18f, 0.5f);
-		if (lower.Contains("shoulder")) return (0.10f, 0.3f);
-		if (lower.Contains("arm") || lower.Contains("hand")) return (0.09f, 0.4f);
+		if (lower.Contains("shoulder")) return (0.08f, 0.2f);
+		if (lower.Contains("thumb") || lower.Contains("finger")) return (0.04f, 0.15f);
+		if (lower.Contains("hand")) return (0.07f, 0.25f);
+		if (lower.Contains("arm")) return (0.08f, 0.35f);
 		if (lower.Contains("thigh") || lower.Contains("upleg")) return (0.13f, 0.5f);
 		if (lower.Contains("shin") || lower.Contains("leg") || lower.Contains("knee")) return (0.11f, 0.45f);
 		if (lower.Contains("foot") || lower.Contains("toe")) return (0.10f, 0.1f);
-		return (0.10f, 0.3f); // default
+		return (0.08f, 0.3f); // default
 	}
 
 	private CollisionShape3D? AddBoneCapsule(int boneIdx, float radius, float height, string name)
 	{
 		if (_skeleton == null || boneIdx < 0) return null;
 		var localTransform = ComputeBoneAnimatedLocalTransform(_skeleton, boneIdx);
-		// Center capsule at the bone joint — do not shift down, otherwise foot capsules
-		// extend below the ground and make the character hover.
+		// Head bone sits at neck joint — offset up along bone Y to center capsule on head mesh
+		var origin = localTransform.Origin;
+		if (name.ToLower().Contains("head"))
+		{
+			origin = localTransform.Origin + localTransform.Basis.Y * (height * 0.5f);
+		}
 		var capsule = new CollisionShape3D
 		{
 			Name = name,
 			Shape = new CapsuleShape3D { Radius = radius, Height = height },
-			Transform = localTransform
+			Transform = new Transform3D(localTransform.Basis, origin)
 		};
 		AddChild(capsule);
-		GD.Print($"[Worker] {name} capsule (bone {boneIdx}) added at {localTransform.Origin}");
+		GD.Print($"[Worker] {name} capsule (bone {boneIdx}) added at {origin}");
 		return capsule;
 	}
 
@@ -392,8 +466,13 @@ public partial class WorkerController : CharacterBody3D
 			var boneName = _skeleton.GetBoneName(boneIdx).ToString();
 			var (radius, height) = GetCapsuleSizeForBone(boneName);
 			var localTransform = ComputeBoneAnimatedLocalTransform(_skeleton, boneIdx);
-			// Capsule centered at bone joint — no downward shift to keep feet from hovering
-			capsule.Transform = localTransform;
+			// Head bone sits at neck joint — offset up along bone Y to center capsule on head mesh
+			var origin = localTransform.Origin;
+			if (boneName.ToLower().Contains("head"))
+			{
+				origin = localTransform.Origin + localTransform.Basis.Y * (height * 0.5f);
+			}
+			capsule.Transform = new Transform3D(localTransform.Basis, origin);
 		}
 	}
 
