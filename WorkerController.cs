@@ -20,6 +20,12 @@ public partial class WorkerController : CharacterBody3D
 	[Export] public float KickThighAngle { get; set; } = 1.0f;   // radians ~57 deg — forward kick, not downward
 	[Export] public float KickShinAngle { get; set; } = 0.4f;     // radians ~23 deg — slight knee bend, mostly straight leg
 
+	// Sit animation properties
+	[Export] public float SitDuration { get; set; } = 0.6f;       // time to sit down / stand up
+	[Export] public float SitThighAngle { get; set; } = 1.2f;     // radians ~69 deg — thighs forward when sitting
+	[Export] public float SitShinAngle { get; set; } = 1.0f;      // radians ~57 deg — shins bend back when sitting
+	[Export] public float SitTorsoAngle { get; set; } = 0.6f;     // radians ~34 deg — torso leans forward when sitting
+
 	// Bone names for left leg - set these in the Inspector to match your skeleton
 	[Export] public string LeftThighBoneName { get; set; } = "mixamorig_LeftUpLeg";
 	[Export] public string LeftShinBoneName { get; set; } = "mixamorig_LeftLeg";
@@ -90,6 +96,14 @@ public partial class WorkerController : CharacterBody3D
 	private float _kickCooldownTimer = 0f;
 	private float _kickAnimTimer = 0f;
 	private bool _kickHitRegistered = false;
+
+	// Sit state
+	private bool _isSitting = false;     // true only when fully seated
+	private float _sitTimer = 0f;        // animation timer
+	private bool _sitAnimDown = false;   // true = animating to sit, false = animating to stand
+	private bool _sitAnimating = false;  // true while sit/stand animation is in progress
+	private bool _sitInputHandled = false;
+
 	private float _walkTimer = 0f;
 
 	public WorkerController()
@@ -591,7 +605,7 @@ public partial class WorkerController : CharacterBody3D
 	public override void _PhysicsProcess(double delta)
 	{
 		// Kick input handling
-		if (Input.IsMouseButtonPressed(MouseButton.Left) && _kickCooldownTimer <= 0f && !_isKicking)
+		if (Input.IsMouseButtonPressed(MouseButton.Left) && _kickCooldownTimer <= 0f && !_isKicking && !_isSitting && !_sitAnimating)
 		{
 			GD.Print("[Worker] LMB pressed - starting kick");
 			StartKick();
@@ -599,6 +613,15 @@ public partial class WorkerController : CharacterBody3D
 
 		if (_kickCooldownTimer > 0f)
 			_kickCooldownTimer -= (float)delta;
+
+		// Sit/stand toggle with C key
+		if (Input.IsKeyPressed(Key.C) && !_sitInputHandled && !_isKicking)
+		{
+			_sitInputHandled = true;
+			StartSit(!_isSitting);
+		}
+		if (!Input.IsKeyPressed(Key.C))
+			_sitInputHandled = false;
 
 		if (_isKicking)
 		{
@@ -627,7 +650,7 @@ public partial class WorkerController : CharacterBody3D
 		if (Input.IsPhysicalKeyPressed(Key.D)) dir += right;
 
 		dir.Y = 0;
-		if (! _isKicking && dir != Vector3.Zero)
+		if (! _isKicking && !_isSitting && dir != Vector3.Zero)
 		{
 			Velocity = dir.Normalized() * MoveSpeed;
 			var cameraForward = -camBasis.Z;
@@ -662,9 +685,15 @@ public partial class WorkerController : CharacterBody3D
 			}
 		}
 
+		// Sit bone animation — moves bones and collision shapes to sitting/standing pose
+		if (_sitAnimating)
+		{
+			UpdateSitBones((float)delta);
+		}
+
 		// Natural arm swing while walking — opposite arms, hanging down, swinging forward/back (orthogonal axis)
 		// Hang-down applied to arm bones (origin at shoulder joint) so hands hang from shoulders, not body center
-		if (_skeleton != null && Velocity != Vector3.Zero && !_isKicking)
+		if (_skeleton != null && Velocity != Vector3.Zero && !_isKicking && !_isSitting && !_sitAnimating)
 		{
 			_walkTimer += (float)delta;
 			float swing = Mathf.Sin(_walkTimer * ArmSwingSpeed) * ArmSwingAngle;
@@ -677,7 +706,7 @@ public partial class WorkerController : CharacterBody3D
 			if (_leftArmIdx >= 0)
 				_skeleton.SetBonePoseRotation(_leftArmIdx, leftHangDown * new Quaternion(new Vector3(0, 1, 0), swing));
 		}
-		else if (_skeleton != null && Velocity == Vector3.Zero && !_isKicking)
+		else if (_skeleton != null && Velocity == Vector3.Zero && !_isKicking && !_isSitting && !_sitAnimating)
 		{
 			// Return arms to neutral hanging-down pose when standing still
 			var rightHangDown = new Quaternion(ArmHangDownAxis, RightArmHangDownAngle);
@@ -688,7 +717,7 @@ public partial class WorkerController : CharacterBody3D
 		}
 
 		// Walking leg animation — alternating gait, one leg forward at a time, scaled by movement speed
-		if (_skeleton != null && Velocity != Vector3.Zero && !_isKicking)
+		if (_skeleton != null && Velocity != Vector3.Zero && !_isKicking && !_isSitting && !_sitAnimating)
 		{
 			_walkTimer += (float)delta;
 
@@ -740,7 +769,7 @@ public partial class WorkerController : CharacterBody3D
 					_skeleton.SetBonePoseRotation(_rightFootBoneIdx, Quaternion.Identity);
 			}
 		}
-		else if (_skeleton != null && Velocity == Vector3.Zero && !_isKicking)
+		else if (_skeleton != null && Velocity == Vector3.Zero && !_isKicking && !_isSitting && !_sitAnimating)
 		{
 			// Return legs to neutral hanging pose when standing still
 			if (_leftThighBoneIdx >= 0) _skeleton.SetBonePoseRotation(_leftThighBoneIdx, Quaternion.Identity);
@@ -753,7 +782,7 @@ public partial class WorkerController : CharacterBody3D
 		}
 
 		// Body lean forward/backward when walking — no side incline when strafing
-		if (_armature != null)
+		if (_armature != null && !_isSitting && !_sitAnimating)
 		{
 			float targetPitch = 0f;
 
@@ -834,6 +863,46 @@ public partial class WorkerController : CharacterBody3D
 		GD.Print("[Worker] Kick started!");
 	}
 
+	private void StartSit(bool sitDown)
+	{
+		_sitAnimDown = sitDown;
+		_sitTimer = 0f;
+		_sitAnimating = true;
+
+		if (sitDown)
+		{
+			// Sitting down: not fully seated until animation completes
+			_isSitting = false;
+			// Reset all bones to neutral before sit-down animation begins
+			ResetSitBones();
+		}
+		else
+		{
+			// Standing up: still seated until animation completes
+			_isSitting = true;
+			// Do NOT reset bones — start from current sit pose
+		}
+
+		// Stop movement when sit/stand starts
+		Velocity = Vector3.Zero;
+
+		GD.Print($"[Worker] Sit {(sitDown ? "down" : "up")} started!");
+	}
+
+	private void ResetSitBones()
+	{
+		if (_skeleton == null) return;
+		if (_leftThighBoneIdx >= 0) _skeleton.SetBonePoseRotation(_leftThighBoneIdx, Quaternion.Identity);
+		if (_leftShinBoneIdx >= 0) _skeleton.SetBonePoseRotation(_leftShinBoneIdx, Quaternion.Identity);
+		if (_leftFootBoneIdx >= 0) _skeleton.SetBonePoseRotation(_leftFootBoneIdx, Quaternion.Identity);
+		if (_rightThighBoneIdx >= 0) _skeleton.SetBonePoseRotation(_rightThighBoneIdx, Quaternion.Identity);
+		if (_rightShinBoneIdx >= 0) _skeleton.SetBonePoseRotation(_rightShinBoneIdx, Quaternion.Identity);
+		if (_rightFootBoneIdx >= 0) _skeleton.SetBonePoseRotation(_rightFootBoneIdx, Quaternion.Identity);
+		if (_rightArmIdx >= 0) _skeleton.SetBonePoseRotation(_rightArmIdx, new Quaternion(ArmHangDownAxis, RightArmHangDownAngle));
+		if (_leftArmIdx >= 0) _skeleton.SetBonePoseRotation(_leftArmIdx, new Quaternion(ArmHangDownAxis, LeftArmHangDownAngle));
+		if (_armature != null) _armature.Rotation = Vector3.Zero;
+	}
+
 	private void ResetKickBones()
 	{
 		if (_skeleton == null) return;
@@ -882,6 +951,107 @@ public partial class WorkerController : CharacterBody3D
 
 		if (_leftFootBoneIdx >= 0)
 			_skeleton.SetBonePoseRotation(_leftFootBoneIdx, new Quaternion(ShinRotationAxis, shinAngle * 0.5f));
+	}
+
+	private void UpdateSitBones(float delta)
+	{
+		if (_skeleton == null) return;
+
+		_sitTimer += delta;
+		float progress = Mathf.Clamp(_sitTimer / SitDuration, 0f, 1f);
+
+		// Ease in-out for natural sit/stand motion
+		float ease = Mathf.Sin(progress * Mathf.Pi * 0.5f);
+
+		if (_sitAnimDown)
+		{
+			// Sitting down: thighs forward, shins back, torso forward
+			float thighAngle = SitThighAngle * ease;
+			float shinAngle = SitShinAngle * ease;
+			float torsoAngle = SitTorsoAngle * ease;
+
+			if (_leftThighBoneIdx >= 0)
+				_skeleton.SetBonePoseRotation(_leftThighBoneIdx, new Quaternion(new Vector3(1, 0, 0), thighAngle));
+			if (_leftShinBoneIdx >= 0)
+				_skeleton.SetBonePoseRotation(_leftShinBoneIdx, new Quaternion(new Vector3(1, 0, 0), shinAngle));
+			if (_leftFootBoneIdx >= 0)
+				_skeleton.SetBonePoseRotation(_leftFootBoneIdx, Quaternion.Identity);
+			if (_rightThighBoneIdx >= 0)
+				_skeleton.SetBonePoseRotation(_rightThighBoneIdx, new Quaternion(new Vector3(1, 0, 0), thighAngle));
+			if (_rightShinBoneIdx >= 0)
+				_skeleton.SetBonePoseRotation(_rightShinBoneIdx, new Quaternion(new Vector3(1, 0, 0), shinAngle));
+			if (_rightFootBoneIdx >= 0)
+				_skeleton.SetBonePoseRotation(_rightFootBoneIdx, Quaternion.Identity);
+
+			// Lean torso forward
+			if (_armature != null)
+				_armature.Rotation = new Vector3(torsoAngle, _armature.Rotation.Y, _armature.Rotation.Z);
+
+			// Arms hang down during sit
+			if (_rightArmIdx >= 0)
+				_skeleton.SetBonePoseRotation(_rightArmIdx, new Quaternion(ArmHangDownAxis, RightArmHangDownAngle));
+			if (_leftArmIdx >= 0)
+				_skeleton.SetBonePoseRotation(_leftArmIdx, new Quaternion(ArmHangDownAxis, LeftArmHangDownAngle));
+		}
+		else
+		{
+			// Standing up: return all to neutral
+			float thighAngle = SitThighAngle * (1f - ease);
+			float shinAngle = SitShinAngle * (1f - ease);
+			float torsoAngle = SitTorsoAngle * (1f - ease);
+
+			if (_leftThighBoneIdx >= 0)
+				_skeleton.SetBonePoseRotation(_leftThighBoneIdx, new Quaternion(new Vector3(1, 0, 0), thighAngle));
+			if (_leftShinBoneIdx >= 0)
+				_skeleton.SetBonePoseRotation(_leftShinBoneIdx, new Quaternion(new Vector3(1, 0, 0), shinAngle));
+			if (_leftFootBoneIdx >= 0)
+				_skeleton.SetBonePoseRotation(_leftFootBoneIdx, Quaternion.Identity);
+			if (_rightThighBoneIdx >= 0)
+				_skeleton.SetBonePoseRotation(_rightThighBoneIdx, new Quaternion(new Vector3(1, 0, 0), thighAngle));
+			if (_rightShinBoneIdx >= 0)
+				_skeleton.SetBonePoseRotation(_rightShinBoneIdx, new Quaternion(new Vector3(1, 0, 0), shinAngle));
+			if (_rightFootBoneIdx >= 0)
+				_skeleton.SetBonePoseRotation(_rightFootBoneIdx, Quaternion.Identity);
+
+			if (_armature != null)
+				_armature.Rotation = new Vector3(torsoAngle, _armature.Rotation.Y, _armature.Rotation.Z);
+
+			// Arms hang down during stand-up too
+			if (_rightArmIdx >= 0)
+				_skeleton.SetBonePoseRotation(_rightArmIdx, new Quaternion(ArmHangDownAxis, RightArmHangDownAngle));
+			if (_leftArmIdx >= 0)
+				_skeleton.SetBonePoseRotation(_leftArmIdx, new Quaternion(ArmHangDownAxis, LeftArmHangDownAngle));
+		}
+
+		// When animation completes, finalize state
+		if (progress >= 1f)
+		{
+			_isSitting = _sitAnimDown;
+			_sitAnimating = false;
+			if (_sitAnimDown)
+			{
+				// Stay in sitting pose
+				if (_leftThighBoneIdx >= 0)
+					_skeleton.SetBonePoseRotation(_leftThighBoneIdx, new Quaternion(new Vector3(1, 0, 0), SitThighAngle));
+				if (_leftShinBoneIdx >= 0)
+					_skeleton.SetBonePoseRotation(_leftShinBoneIdx, new Quaternion(new Vector3(1, 0, 0), SitShinAngle));
+				if (_rightThighBoneIdx >= 0)
+					_skeleton.SetBonePoseRotation(_rightThighBoneIdx, new Quaternion(new Vector3(1, 0, 0), SitThighAngle));
+				if (_rightShinBoneIdx >= 0)
+					_skeleton.SetBonePoseRotation(_rightShinBoneIdx, new Quaternion(new Vector3(1, 0, 0), SitShinAngle));
+				if (_armature != null)
+					_armature.Rotation = new Vector3(SitTorsoAngle, _armature.Rotation.Y, _armature.Rotation.Z);
+				if (_rightArmIdx >= 0)
+					_skeleton.SetBonePoseRotation(_rightArmIdx, new Quaternion(ArmHangDownAxis, RightArmHangDownAngle));
+				if (_leftArmIdx >= 0)
+					_skeleton.SetBonePoseRotation(_leftArmIdx, new Quaternion(ArmHangDownAxis, LeftArmHangDownAngle));
+			}
+			else
+			{
+				// Return to standing neutral
+				ResetSitBones();
+			}
+		}
 	}
 
 	private void SetupVertexBuffers()
