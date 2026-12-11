@@ -73,6 +73,8 @@ public partial class WorkerController : CharacterBody3D
 	private int _leftShoulderIdx = -1;
 	private int _leftArmIdx = -1;
 
+	// Collision shapes for every bone, animated to follow bone poses each frame
+	private Dictionary<int, CollisionShape3D> _boneCollisions = new();
 	private ArrayMesh? _arrayMesh;
 	private Vector3[]? _originalVerts;
 	private Vector3[]? _currentVerts;
@@ -309,56 +311,91 @@ public partial class WorkerController : CharacterBody3D
 			float bottomOffset = -aabb.Position.Y;
 			_mesh.Position = new Vector3(_mesh.Position.X, bottomOffset, _mesh.Position.Z);
 
-			// Per-limb capsule collision — avoids complex convex hull issues that cause
-			// ground penetration / falling through the floor while running. Each limb
-			// gets its own capsule positioned at the bone rest origin so legs and arms
-			// collide independently with other objects.
-			AddLimbCapsule(_skeleton, _leftThighBoneIdx, 0.14f, 0.5f, "LeftThigh");
-			AddLimbCapsule(_skeleton, _leftShinBoneIdx, 0.12f, 0.5f, "LeftShin");
-			AddLimbCapsule(_skeleton, _leftFootBoneIdx, 0.12f, 0.25f, "LeftFoot");
-			AddLimbCapsule(_skeleton, _rightThighBoneIdx, 0.14f, 0.5f, "RightThigh");
-			AddLimbCapsule(_skeleton, _rightShinBoneIdx, 0.12f, 0.5f, "RightShin");
-			AddLimbCapsule(_skeleton, _rightFootBoneIdx, 0.12f, 0.25f, "RightFoot");
-			AddLimbCapsule(_skeleton, _leftArmIdx, 0.10f, 0.45f, "LeftArm");
-			AddLimbCapsule(_skeleton, _rightArmIdx, 0.10f, 0.45f, "RightArm");
-			// Torso capsule at center (bone 0 = hips)
-			AddLimbCapsule(_skeleton, 0, 0.18f, 0.9f, "Torso");
-			GD.Print("[Worker] Per-limb capsule collisions created");
+			// One capsule collision per bone — every body part collides independently
+			// Simple capsules avoid complex convex hull issues that cause ground penetration.
+			CreateBoneCollisions();
+			GD.Print("[Worker] Bone collision shapes created for all skeleton bones");
 		}
 	}
 
-	// Computes the bone rest position in WorkerController local space by walking
-	// up the bone parent chain (each bone rest is relative to its parent) and then
-	// applying the skeleton node's global transform.
-	private Vector3 ComputeBoneRestLocalPosition(Skeleton3D skeleton, int boneIdx)
+	// Computes a bone's animated transform (position + rotation) in WorkerController local space each frame.
+	private Transform3D ComputeBoneAnimatedLocalTransform(Skeleton3D skeleton, int boneIdx)
 	{
-		Transform3D total = Transform3D.Identity;
-		int idx = boneIdx;
-		while (idx >= 0)
+		var boneGlobalPose = skeleton.GetBoneGlobalPose(boneIdx);
+		var boneWorldTransform = skeleton.GlobalTransform * boneGlobalPose;
+		// Convert bone world transform to WorkerController local space
+		var localTransform = GlobalTransform.AffineInverse() * boneWorldTransform;
+		return localTransform;
+	}
+
+	// Creates one capsule collision shape per bone in the skeleton.
+	private void CreateBoneCollisions()
+	{
+		if (_skeleton == null) return;
+
+		int boneCount = _skeleton.GetBoneCount();
+		for (int i = 0; i < boneCount; i++)
 		{
-			var rest = skeleton.GetBoneRest(idx);
-			total = rest * total;
-			idx = skeleton.GetBoneParent(idx);
+			var boneName = _skeleton.GetBoneName(i).ToString();
+			var (radius, height) = GetCapsuleSizeForBone(boneName);
+			var col = AddBoneCapsule(i, radius, height, boneName);
+			if (col != null)
+				_boneCollisions[i] = col;
 		}
-		// Bone rest position in skeleton-local space -> world space -> WorkerController local space
-		var worldPos = skeleton.GlobalTransform * total.Origin;
-		return ToLocal(worldPos);
+		GD.Print($"[Worker] Created {_boneCollisions.Count} bone collision shapes");
 	}
 
-	private void AddLimbCapsule(Skeleton3D? skeleton, int boneIdx, float radius, float height, string name)
+	private (float radius, float height) GetCapsuleSizeForBone(string boneName)
 	{
-		if (skeleton == null || boneIdx < 0) return;
-		var pos = ComputeBoneRestLocalPosition(skeleton, boneIdx);
-		// Shift capsule up by half height so its bottom sits at the bone joint
-		pos.Y += height * 0.5f;
+		var lower = boneName.ToLower();
+		if (lower.Contains("head")) return (0.12f, 0.3f);
+		if (lower.Contains("neck")) return (0.10f, 0.25f);
+		if (lower.Contains("spine")) return (0.16f, 0.4f);
+		if (lower.Contains("hips")) return (0.18f, 0.5f);
+		if (lower.Contains("shoulder")) return (0.10f, 0.3f);
+		if (lower.Contains("arm") || lower.Contains("hand")) return (0.09f, 0.4f);
+		if (lower.Contains("thigh") || lower.Contains("upleg")) return (0.13f, 0.5f);
+		if (lower.Contains("shin") || lower.Contains("leg") || lower.Contains("knee")) return (0.11f, 0.45f);
+		if (lower.Contains("foot") || lower.Contains("toe")) return (0.10f, 0.2f);
+		return (0.10f, 0.3f); // default
+	}
+
+	private CollisionShape3D? AddBoneCapsule(int boneIdx, float radius, float height, string name)
+	{
+		if (_skeleton == null || boneIdx < 0) return null;
+		var localTransform = ComputeBoneAnimatedLocalTransform(_skeleton, boneIdx);
+		// Offset down along capsule's local Y axis so bottom sits at the bone joint
+		var origin = localTransform.Origin + (-localTransform.Basis.Y * (height * 0.5f));
 		var capsule = new CollisionShape3D
 		{
 			Name = name,
 			Shape = new CapsuleShape3D { Radius = radius, Height = height },
-			Position = pos
+			Transform = new Transform3D(localTransform.Basis, origin)
 		};
 		AddChild(capsule);
-		GD.Print($"[Worker] {name} capsule collision added at {pos}");
+
+		GD.Print($"[Worker] {name} capsule (bone {boneIdx}) added at {origin}");
+		return capsule;
+	}
+
+	// Updates every bone collision shape to follow its animated bone pose each frame (position + rotation).
+	private void UpdateBoneCollisions(float delta)
+	{
+		if (_skeleton == null || _boneCollisions.Count == 0) return;
+
+		foreach (var kvp in _boneCollisions)
+		{
+			int boneIdx = kvp.Key;
+			var capsule = kvp.Value;
+			if (capsule == null || boneIdx < 0) continue;
+
+			var boneName = _skeleton.GetBoneName(boneIdx).ToString();
+			var (radius, height) = GetCapsuleSizeForBone(boneName);
+			var localTransform = ComputeBoneAnimatedLocalTransform(_skeleton, boneIdx);
+			// Position capsule bottom at bone joint, rotated same as bone
+			var origin = localTransform.Origin + (-localTransform.Basis.Y * (height * 0.5f));
+			capsule.Transform = new Transform3D(localTransform.Basis, origin);
+		}
 	}
 
 	private void PrintNodeTree(Node node, int depth)
@@ -509,6 +546,9 @@ public partial class WorkerController : CharacterBody3D
 		}
 
 		MoveAndSlide();
+
+		// Update limb collision shapes to follow animated bone poses each frame
+		UpdateBoneCollisions((float)delta);
 
 		// Kick bone animation and hit detection during active kick
 		if (_isKicking)
