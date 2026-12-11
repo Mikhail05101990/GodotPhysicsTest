@@ -75,6 +75,7 @@ public partial class WorkerController : CharacterBody3D
 
 	// Collision shapes for every bone, animated to follow bone poses each frame
 	private Dictionary<int, CollisionShape3D> _boneCollisions = new();
+
 	private ArrayMesh? _arrayMesh;
 	private Vector3[]? _originalVerts;
 	private Vector3[]? _currentVerts;
@@ -356,7 +357,7 @@ public partial class WorkerController : CharacterBody3D
 		if (lower.Contains("arm") || lower.Contains("hand")) return (0.09f, 0.4f);
 		if (lower.Contains("thigh") || lower.Contains("upleg")) return (0.13f, 0.5f);
 		if (lower.Contains("shin") || lower.Contains("leg") || lower.Contains("knee")) return (0.11f, 0.45f);
-		if (lower.Contains("foot") || lower.Contains("toe")) return (0.10f, 0.2f);
+		if (lower.Contains("foot") || lower.Contains("toe")) return (0.10f, 0.1f);
 		return (0.10f, 0.3f); // default
 	}
 
@@ -364,17 +365,16 @@ public partial class WorkerController : CharacterBody3D
 	{
 		if (_skeleton == null || boneIdx < 0) return null;
 		var localTransform = ComputeBoneAnimatedLocalTransform(_skeleton, boneIdx);
-		// Offset down along capsule's local Y axis so bottom sits at the bone joint
-		var origin = localTransform.Origin + (-localTransform.Basis.Y * (height * 0.5f));
+		// Center capsule at the bone joint — do not shift down, otherwise foot capsules
+		// extend below the ground and make the character hover.
 		var capsule = new CollisionShape3D
 		{
 			Name = name,
 			Shape = new CapsuleShape3D { Radius = radius, Height = height },
-			Transform = new Transform3D(localTransform.Basis, origin)
+			Transform = localTransform
 		};
 		AddChild(capsule);
-
-		GD.Print($"[Worker] {name} capsule (bone {boneIdx}) added at {origin}");
+		GD.Print($"[Worker] {name} capsule (bone {boneIdx}) added at {localTransform.Origin}");
 		return capsule;
 	}
 
@@ -392,9 +392,8 @@ public partial class WorkerController : CharacterBody3D
 			var boneName = _skeleton.GetBoneName(boneIdx).ToString();
 			var (radius, height) = GetCapsuleSizeForBone(boneName);
 			var localTransform = ComputeBoneAnimatedLocalTransform(_skeleton, boneIdx);
-			// Position capsule bottom at bone joint, rotated same as bone
-			var origin = localTransform.Origin + (-localTransform.Basis.Y * (height * 0.5f));
-			capsule.Transform = new Transform3D(localTransform.Basis, origin);
+			// Capsule centered at bone joint — no downward shift to keep feet from hovering
+			capsule.Transform = localTransform;
 		}
 	}
 
@@ -531,7 +530,7 @@ public partial class WorkerController : CharacterBody3D
 		if (Input.IsPhysicalKeyPressed(Key.D)) dir += right;
 
 		dir.Y = 0;
-		if (dir != Vector3.Zero)
+		if (! _isKicking && dir != Vector3.Zero)
 		{
 			Velocity = dir.Normalized() * MoveSpeed;
 			var cameraForward = -camBasis.Z;
@@ -606,6 +605,17 @@ public partial class WorkerController : CharacterBody3D
 			if (_rightShinBoneIdx >= 0)
 				_skeleton.SetBonePoseRotation(_rightShinBoneIdx, new Quaternion(ShinRotationAxis, -legPhase * 0.5f));
 		}
+		else if (_skeleton != null && Velocity == Vector3.Zero && !_isKicking)
+		{
+			// Return legs to neutral hanging pose when standing still
+			if (_leftThighBoneIdx >= 0) _skeleton.SetBonePoseRotation(_leftThighBoneIdx, Quaternion.Identity);
+			if (_leftShinBoneIdx >= 0) _skeleton.SetBonePoseRotation(_leftShinBoneIdx, Quaternion.Identity);
+			if (_leftFootBoneIdx >= 0) _skeleton.SetBonePoseRotation(_leftFootBoneIdx, Quaternion.Identity);
+			if (_rightThighBoneIdx >= 0) _skeleton.SetBonePoseRotation(_rightThighBoneIdx, Quaternion.Identity);
+			if (_rightShinBoneIdx >= 0) _skeleton.SetBonePoseRotation(_rightShinBoneIdx, Quaternion.Identity);
+			if (_rightFootBoneIdx >= 0) _skeleton.SetBonePoseRotation(_rightFootBoneIdx, Quaternion.Identity);
+			_walkTimer = 0f;
+		}
 
 		// Body lean forward when walking — pitch the whole body forward based on movement speed
 		if (_armature != null)
@@ -662,6 +672,12 @@ public partial class WorkerController : CharacterBody3D
 		_isKicking = true;
 		_kickTimer = KickDuration;
 		_kickAnimTimer = 0f;
+
+		// Stop movement when kick starts
+		Velocity = Vector3.Zero;
+
+		// Reset legs to neutral pose before kick animation begins
+		ResetKickBones();
 
 		if (_vertexOffsets != null)
 		{
